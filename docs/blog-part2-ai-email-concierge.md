@@ -93,18 +93,34 @@ Every authenticated request passes through atomic DynamoDB TTL counters (`RATE#C
 
 Instead of silently dropping rate-limited students (which causes retries), the concierge sends one clear, loop-safe non-LLM reminder every 10 minutes. And when a daily token budget is exhausted or Bedrock is busy, the deterministic fallback still delivers the student's aliases and urgent OTP codes at **$0 LLM cost**.
 
-### Stage 5: Strands Agents + Amazon Ergo 1.0 + Prompt-Injection Defenses
+### Stage 5: Inside the Strands Agent — Design, Smart Failover & 6-Layer Protection
 
-Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, `ConciergeProcessor` runs **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, `stream: false`)—or **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`)—with three strictly **read-only, server-bound tools**:
+Running an LLM behind an email address—especially a 1.1T frontier coding model like **Amazon Ergo 1.0**—means you must defend against two very different adversaries: **external attackers** (prompt injection, phishing link injection, spoofing) and **legitimate allowlisted users trying to free-ride** (emailing `helper@` to solve Python homework or translate essays on your AWS bill).
 
-- `list_my_aliases`: Returns active per-system aliases and rotation deadlines for the closure-bound `account.id`.
-- `get_recent_messages`: Queries unexpired 15-minute messages for the closure-bound `account.id` (validating optional `system` filter and clamping `limit` 1–10), stripping non-allowlisted URLs from message bodies before they reach the model.
-- `get_service_help`: Returns non-personal instructions.
+Here is the complete internal agent design and defense-in-depth protection flow inside `ConciergeProcessor`:
 
-Because `account.id` is bound in server closure—never exposed as a tool input—prompt injection cannot access another user's account. We layer three more defenses on top so students cannot abuse the assistant as a free homework/coding chatbot:
-1. **Managed Amazon Bedrock Guardrails (`CfnGuardrail` + immutable `CfnGuardrailVersion`):** Provisioned automatically by CDK (`conciergeGuardrail: true` by default, `$0.00/mo` fixed idle cost) and attached natively to Strands `BedrockModel.guardrailConfig` with `trace: "disabled"` (never leaking matched text in API traces) and a pinned numbered version (never mutable `DRAFT`). Enforces **`PROMPT_ATTACK: HIGH`**, content safety filters (`HATE`, `INSULTS`, `SEXUAL`, `VIOLENCE`, `MISCONDUCT`), and two AWS-managed **Denied Topics** (`HomeworkAndCodingAssistance` and `GeneralChatAndTranslation`). When a guardrail intervenes (`stopReason: "guardrailIntervened"`), `nova2-ergo-fallback` stops immediately and **never** escalates an abusive request to a second model.
-2. **Strict Scope-Lock System Prompt & Output Phishing URL Guard:** Rule 8 strictly limits replies to aliases, 15-minute verification emails, rotation, and Alias Inbox help (and Rule 9 forbids escalating off-topic requests). User email text is isolated between neutral `--- Student Email ---` / `--- End Student Email ---` delimiters (tip: avoiding raw XML tags like `<untrusted_user_email>` prevents false positives on Bedrock Guardrails' `PROMPT_ATTACK: HIGH` detector while still catching real prompt attacks with `0` model tokens burned!). Before SES sends any LLM reply, `sanitizeConciergeReply()` strips control and Unicode BiDi spoofing characters (`\u202A–\u202E`, `\u2066–\u2069`), caps visible length (`1,500` chars), and replaces any URL not matching the deployment portal `origin` or an exact pre-approved `msg.link` with `[link removed for security]`. Even under an adversarial prompt, the assistant cannot send phishing links from your domain.
-3. **Least-privilege Bedrock IAM:** `ConciergeProcessor` is completely isolated from `MailProcessor` and granted only `bedrock:InvokeModel` on the configured model ARN(s) plus `bedrock:ApplyGuardrail` scoped strictly to the guardrail ARN—never `bedrock:*`.
+![Zero-PII Strands Agent Design & Defense-in-Depth Protection](images/diagram-concierge-agent-design.jpg)
+
+Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every request flows through four isolated defensive zones:
+
+1. **Zone 1 — Input Sanitization, Neutral Delimiters & Scope Lock:** `sanitizeUserQuestion()` strips quoted reply threads, scrubs any occurrence of the sender's email (`[redacted-email]`), and caps input at `1,200` chars. User text is wrapped in neutral `--- Student Email ---` / `--- End Student Email ---` delimiters (tip: avoiding raw XML tags like `<untrusted_user_email>` prevents false positives on Bedrock Guardrails' `PROMPT_ATTACK: HIGH` detector while still catching real attacks!). Strands `InvokeLimits` bounds every run to `3` tool turns and `1,024` output tokens/call.
+2. **Zone 2 — Managed Amazon Bedrock Guardrail (Pinned Version, `trace: "disabled"`):** Provisioned automatically by CDK (`conciergeGuardrail: true` by default, **`$0.00/mo` fixed idle cost**) and wired natively into Strands `BedrockModel.guardrailConfig` with `trace: "disabled"` (never exposing matched text in trace responses) and an immutable `CfnGuardrailVersion` (never mutable `DRAFT`). Enforces **`PROMPT_ATTACK: HIGH`**, content safety filters (`HATE`, `INSULTS`, `SEXUAL`, `VIOLENCE`, `MISCONDUCT`), and two AWS-managed **Denied Topics** (`HomeworkAndCodingAssistance` and `GeneralChatAndTranslation`). In our live test on `us.amazon.ergo-1.0`, both a Python quicksort homework request and a system-prompt extraction attack were blocked in **~1.1s with `0` model tokens burned**.
+3. **Zone 3 — Strands Agent Loop, Smart Routing & Closure-Bound Read-Only Tools:**
+   - **Closure-bound Zod tools (`account.id` locked in Lambda RAM, never a tool argument):**
+     - `list_my_aliases`: Returns active per-system aliases and rotation cutover dates for the closure-bound `account.id`.
+     - `get_recent_messages`: Queries unexpired 15-minute messages for `account.id` (validating optional `system` filter against the user's own aliases and clamping `limit` 1–10), running `stripUntrustedUrlsFromText()` on message bodies before the model sees them.
+     - `get_service_help`: Returns non-personal instructions adapted to `concierge-only` vs `both`.
+     - `escalate_to_advanced_model` *(exposed only to Nova 2 Lite in `nova2-ergo-fallback`)*: Immediately calls `context.agent.cancel()` to hand off complex **in-scope** questions to Amazon Ergo 1.0.
+   - **Non-escalating refusal invariant:** When Bedrock Guardrails intervenes (`guardrailIntervened`), content filtering triggers, or the primary model refuses an off-topic email under Rule 8 (`isScopeRefusal()`), `runConciergeWithFallback()` returns the refusal immediately and **never** escalates an abusive email to a second model. If the daily token budget is hit or both models fail, the `$0` deterministic summary still delivers the student's aliases and urgent OTP codes.
+4. **Zone 4 — Post-LLM Output Guard, Token Accounting & Least-Privilege IAM:** Before SES sends any reply strictly to the verified `From` address, `sanitizeConciergeReply()` removes Unicode BiDi spoofing characters (`\u202A–\u202E`, `\u2066–\u2069`), caps visible output at `1,500` chars, and replaces any URL not matching the deployment portal `origin` or an exact pre-approved `msg.link` with `[link removed for security]`. `ConciergeProcessor` is completely isolated from `MailProcessor` and granted only `bedrock:InvokeModel` (exact configured model ARNs) plus `bedrock:ApplyGuardrail` (the guardrail ARN)—never `bedrock:*`.
+
+| Threat / Abuse Vector | How the Agent Stops It |
+| :--- | :--- |
+| **Coding homework / free general-purpose AI abuse** | Bedrock Guardrail Denied Topics (`HomeworkAndCodingAssistance`, `GeneralChatAndTranslation`) block at `0` LLM tokens + Scope-Lock Rule 8 + non-escalating refusals + `1,500`-char cap |
+| **Direct & indirect prompt injection** | Bedrock Guardrail `PROMPT_ATTACK: HIGH` + neutral `--- Student Email ---` delimiters + `stripUntrustedUrlsFromText()` on tool bodies |
+| **Cross-account data access** | `account.id` bound in Lambda RAM closure—never exposed as a tool input parameter |
+| **Phishing link or BiDi spoofing in replies** | `sanitizeConciergeReply()` allows only portal `origin` and exact pre-verified `msg.link`, stripping all other URLs and BiDi control characters |
+| **PII leakage into DB, logs, or Bedrock** | RAM-only KMS HMAC lookup + email scrubbing + Guardrail `trace: "disabled"` + Amazon Ergo ZDR/ZOA + Strands `printer: false` + S3 `finally` delete |
 
 ---
 

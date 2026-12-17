@@ -6,6 +6,7 @@
 - [Admin-only roster export](#admin-only-roster-export)
 - [Inbound mail and expiry](#inbound-mail-and-expiry)
 - [Zero-PII AI Email Concierge (opt-in)](#zero-pii-ai-email-concierge-opt-in)
+- [AI Email Concierge agent design & defense-in-depth protection](#ai-email-concierge-agent-design--defense-in-depth-protection)
 
 ## AWS architecture
 
@@ -159,4 +160,51 @@ flowchart TD
 
 - **Zero PII at rest or in Bedrock:** The verified `From` address exists only in Lambda RAM for KMS HMAC lookup and the SES reply destination (`Reply-To` is ignored). Occurrences of the email address are scrubbed from subject/body before calling Strands, and `printer: false` prevents logging sensitive contents.
 - **First-email activation:** An allowlisted `pending` account is atomically activated (`pending → active`) on its first authenticated school email so users can use their aliases without ever visiting the web portal.
-- **Least-privilege IAM:** `ConciergeAdmission` has zero data permissions; `ConciergeProcessor` is isolated from `MailProcessor` and scoped to `bedrock:InvokeModel` on only the configured inference profile and foundation model ARNs.
+- **Least-privilege IAM:** `ConciergeAdmission` has zero data permissions; `ConciergeProcessor` is isolated from `MailProcessor` and scoped strictly to `bedrock:InvokeModel` (configured inference profile + foundation model ARNs) and `bedrock:ApplyGuardrail` (the pinned guardrail ARN).
+
+## AI Email Concierge agent design & defense-in-depth protection
+
+Inside `ConciergeProcessor`, the conversational agent runs on the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock** across four layered protection zones so students get fast, natural answers about their aliases and 15-minute verification messages—without exposing PII, cross-account data, phishing URLs, or free general-purpose AI compute:
+
+![Zero-PII Strands Agent Design & Defense-in-Depth Protection](images/diagram-concierge-agent-design.jpg)
+
+### Agent routing & failover state flow (`runConciergeWithFallback`)
+
+```mermaid
+flowchart TD
+    In["Sanitized email<br/>--- Student Email --- delimiters<br/>(email scrubbed, <= 1,200 chars)"] --> Guard{"Amazon Bedrock Guardrail<br/>Pinned version, trace: disabled<br/>PROMPT_ATTACK: HIGH + Denied Topics"}
+    Guard -->|"Blocked (0 LLM tokens)"| Refusal["Return fixed scope refusal<br/>(NEVER escalate to fallback model)"]
+    Guard -->|"Allowed"| Primary["Primary Strands Agent<br/>ergo | nova2 | nova2-ergo-fallback<br/>InvokeLimits: 3 turns, 1,024 out tok"]
+    Primary -->|"Valid in-scope answer"| Out["sanitizeConciergeReply()<br/>Phishing URL Guard + BiDi strip + 1,500 cap"]
+    Primary -->|"On-policy scope refusal<br/>(isScopeRefusal / refusal / contentFiltered)"| Out
+    Primary -->|"Token budget exhausted"| Det["$0 Deterministic Fallback<br/>Direct alias & OTP summary"]
+    Primary -->|"In-scope inability or error<br/>(escalate_to_advanced_model, modelCannotAnswer,<br/>maxTokens/limitTurns, tool error, API error)"| HasFB{"nova2-ergo-fallback<br/>with remaining budget?"}
+    HasFB -->|"Yes"| Ergo["Fallback Strands Agent<br/>Amazon Ergo 1.0 (us.amazon.ergo-1.0)<br/>Same Guardrail + remaining token budget"]
+    HasFB -->|"No"| Det
+    Ergo -->|"Answer or Guardrail refusal"| Out
+    Ergo -->|"Failed or budget exhausted"| Det
+    Out --> SES["Record exact token usage<br/>SES reply strictly to verified From<br/>Delete S3 MIME in finally"]
+    Refusal --> SES
+    Det --> SES
+```
+
+### Closure-bound read-only Zod tools
+
+Every tool is instantiated per request inside `buildConciergeTools()` with `account.id` locked in server closure—the LLM can **never** pass an email address or account ID as a tool argument:
+
+| Tool | Inputs (Zod-validated) | Data Access | Built-In Guard |
+| :--- | :--- | :--- | :--- |
+| `list_my_aliases` | None | `Accounts` (read-only closure snapshot) | Returns only active per-system aliases and active rotation cutover dates for `account.id` |
+| `get_recent_messages` | Optional `system` (≤64 chars), `limit` (`1..10`) | `ShortLivedMessages` (`pk = account.id`) | Validates `system` against the account's own aliases; runs `stripUntrustedUrlsFromText()` on every message body before the LLM sees it |
+| `get_service_help` | None | Static non-PII instructions | Adapts automatically to `concierge-only` vs `both` deployment mode |
+| `escalate_to_advanced_model` | Optional `reason` (≤200 chars) | Control only *(exposed solely to primary model in `nova2-ergo-fallback`)* | Calls `context.agent.cancel()` immediately to hand off complex in-scope questions to Amazon Ergo 1.0; Rule 9 forbids calling it on off-topic/abuse emails |
+
+### Threat-to-control protection matrix
+
+| Threat / Abuse Vector | Primary Control(s) | Secondary / Fail-Safe Control |
+| :--- | :--- | :--- |
+| **Sender spoofing (`DMARC p=none`) & header smuggling** | `ConciergeAdmission`: `SPF=PASS`, `DKIM!=FAIL`, single `From` in `schoolDomains`, strict aligned `Return-Path === From` (with BATV normalization) | Replies go strictly to verified `From` (`Reply-To` ignored); unknown/revoked users silently dropped |
+| **Coding homework / free general-purpose AI abuse** | **Amazon Bedrock Guardrail** (`CfnGuardrail` + pinned `CfnGuardrailVersion`, `trace: "disabled"`) with Denied Topics (`HomeworkAndCodingAssistance`, `GeneralChatAndTranslation`) → blocked at **0 LLM tokens** | Hardened Scope-Lock System Prompt (Rule 8) + `isScopeRefusal()` ensures refusals **never** escalate to Ergo 1.0 + `1,500`-char reply cap |
+| **Direct & indirect prompt injection** | Bedrock Guardrail **`PROMPT_ATTACK: HIGH`** + neutral `--- Student Email ---` delimiters (avoiding XML false positives) + `stripUntrustedUrlsFromText()` on inbound tool bodies | Closure-bound read-only tools (`account.id` never exposed as input) + `sanitizeConciergeReply()` Output Phishing URL Guard & BiDi stripping |
+| **PII leakage into DB, logs, or Bedrock** | RAM-only KMS HMAC lookup (`WL#v1#...`) + `sanitizeUserQuestion()` email scrubbing + Bedrock Guardrail `trace: "disabled"` + Amazon Ergo ZDR/ZOA | Strands `printer: false` + S3 raw MIME deleted in `finally` |
+| **Token / cost DoS or mail loops** | Pre-KMS fleet breaker (`60/min`) + loop/list header rejection + atomic DynamoDB cooldown (`30s`), hourly (`15`), daily (`50` / `1,000` global), and token caps (`15k` user / `300k` global) | Strands `InvokeLimits` (`3` turns, `1,024` out tok) + `$0` non-LLM rate-limit notices (1 per 10 min) + `$0` deterministic alias/OTP summary |
