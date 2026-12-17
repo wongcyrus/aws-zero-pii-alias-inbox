@@ -170,11 +170,14 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
     Condition?: Record<string, Record<string, string | string[]>>;
   }>;
 
-  // Must scope bedrock:InvokeModel specifically (never bedrock:*)
+  // Must scope bedrock:InvokeModel and bedrock:ApplyGuardrail specifically (never bedrock:*)
   const bedrockStmts = statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).some((a) => a.startsWith("bedrock:")));
-  assert.equal(bedrockStmts.length, 1);
-  assert.deepEqual(bedrockStmts[0].Action, "bedrock:InvokeModel");
-  assert.deepEqual(bedrockStmts[0].Resource, [
+  assert.equal(bedrockStmts.length, 2);
+  const invokeStmt = bedrockStmts.find((s) => s.Action === "bedrock:InvokeModel");
+  const guardrailStmt = bedrockStmts.find((s) => s.Action === "bedrock:ApplyGuardrail");
+  assert.ok(invokeStmt);
+  assert.ok(guardrailStmt);
+  assert.deepEqual(invokeStmt.Resource, [
     "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.ergo-1.0",
     "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
   ]);
@@ -267,4 +270,53 @@ test("deploymentMode supports concierge-only (no WAF/CloudFront/SecretsManager),
   assert.throws(() => parseConfig({ ...raw, deploymentMode: "web-only", emailConcierge: true }));
   assert.throws(() => parseConfig({ ...raw, deploymentMode: "both", emailConcierge: false }));
   assert.throws(() => parseConfig({ ...noWebDomain, deploymentMode: "web-only" }));
+});
+
+test("Concierge provisions an immutable Bedrock Guardrail by default, scopes ApplyGuardrail IAM, and rejects DRAFT", () => {
+  const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const withGuardrail = Template.fromStack(new MailboxStack(new App(), "ConciergeGuardrailStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: "concierge-only", emailConcierge: true }),
+  }));
+
+  withGuardrail.resourceCountIs("AWS::Bedrock::Guardrail", 1);
+  withGuardrail.resourceCountIs("AWS::Bedrock::GuardrailVersion", 1);
+  withGuardrail.hasResourceProperties("AWS::Bedrock::Guardrail", {
+    ContentPolicyConfig: {
+      FiltersConfig: Match.arrayWith([
+        Match.objectLike({ Type: "PROMPT_ATTACK", InputStrength: "HIGH", OutputStrength: "NONE" }),
+      ]),
+    },
+    TopicPolicyConfig: {
+      TopicsConfig: Match.arrayWith([
+        Match.objectLike({ Name: "HomeworkAndCodingAssistance", Type: "DENY" }),
+        Match.objectLike({ Name: "GeneralChatAndTranslation", Type: "DENY" }),
+      ]),
+    },
+  });
+  const policy = Object.entries(withGuardrail.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(policy);
+  const statements = policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>;
+  const applyGuardrail = statements.find((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes("bedrock:ApplyGuardrail"));
+  assert.ok(applyGuardrail);
+  assert.notEqual(applyGuardrail.Resource, "*");
+
+  const fn = Object.entries(withGuardrail.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("ConciergeProcessor"))?.[1];
+  assert.ok(fn?.Properties.Environment.Variables.CONCIERGE_GUARDRAIL_ID);
+  assert.ok(fn?.Properties.Environment.Variables.CONCIERGE_GUARDRAIL_VERSION);
+  withGuardrail.hasOutput("ConciergeGuardrailId", {});
+
+  // Can opt out cleanly
+  const withoutGuardrail = Template.fromStack(new MailboxStack(new App(), "ConciergeNoGuardrailStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: "concierge-only", emailConcierge: true, conciergeGuardrail: false }),
+  }));
+  withoutGuardrail.resourceCountIs("AWS::Bedrock::Guardrail", 0);
+  withoutGuardrail.resourceCountIs("AWS::Bedrock::GuardrailVersion", 0);
+
+  // Rejects mutable DRAFT or half-specified guardrail config
+  assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeGuardrailId: "abc12345def", conciergeGuardrailVersion: "DRAFT" }));
+  assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeGuardrailId: "abc12345def" }));
 });

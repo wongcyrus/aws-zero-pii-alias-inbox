@@ -1,7 +1,8 @@
 import {
   ArnFormat, CfnOutput, Duration, Fn, RemovalPolicy, Stack,
   aws_apigatewayv2 as api, aws_apigatewayv2_authorizers as auth,
-  aws_apigatewayv2_integrations as integrations, aws_certificatemanager as acm,
+  aws_apigatewayv2_integrations as integrations, aws_bedrock as bedrock,
+  aws_certificatemanager as acm,
   aws_cloudfront as edge, aws_cloudfront_origins as origins, aws_cloudwatch as watch,
   aws_dynamodb as dynamodb, aws_events as events, aws_events_targets as targets,
   aws_iam as iam, aws_kms as kms, aws_lambda as lambda, aws_logs as logs,
@@ -21,6 +22,9 @@ import {
   isBedrockModelId,
   isConciergeLocalPart,
   isConciergeModelMode,
+  isGuardrailId,
+  isGuardrailVersion,
+  offTopicRefusalMessage,
   parseConciergeLimits,
   resolveConciergeModels,
   type ConciergeLimits,
@@ -59,6 +63,9 @@ export type MailboxConfig = {
   conciergeModelMode: ConciergeModelMode;
   conciergeModelId: string;
   conciergeFallbackModelId?: string;
+  conciergeGuardrail: boolean;
+  conciergeGuardrailId?: string;
+  conciergeGuardrailVersion?: string;
   conciergeLimits: ConciergeLimits;
 };
 
@@ -112,7 +119,11 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
       (c.manageSenderDmarc !== undefined && typeof c.manageSenderDmarc !== "boolean") ||
       (c.conciergeLocalPart !== undefined && !isConciergeLocalPart(c.conciergeLocalPart)) ||
       (c.conciergeModelId !== undefined && !isBedrockModelId(c.conciergeModelId)) ||
-      (c.conciergeFallbackModelId !== undefined && !isBedrockModelId(c.conciergeFallbackModelId))) {
+      (c.conciergeFallbackModelId !== undefined && !isBedrockModelId(c.conciergeFallbackModelId)) ||
+      (c.conciergeGuardrail !== undefined && typeof c.conciergeGuardrail !== "boolean") ||
+      ((c.conciergeGuardrailId !== undefined) !== (c.conciergeGuardrailVersion !== undefined)) ||
+      (c.conciergeGuardrailId !== undefined && !isGuardrailId(c.conciergeGuardrailId)) ||
+      (c.conciergeGuardrailVersion !== undefined && !isGuardrailVersion(c.conciergeGuardrailVersion))) {
     throw new Error("Invalid mailbox domains, hosted zone, SES rule set or feature setting");
   }
   const senders = parseSenders(c.senders);
@@ -138,6 +149,10 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     conciergeModelMode,
     conciergeModelId: resolvedModels.primaryModelId,
     ...(resolvedModels.fallbackModelId ? { conciergeFallbackModelId: resolvedModels.fallbackModelId } : { conciergeFallbackModelId: undefined }),
+    conciergeGuardrail: emailConcierge ? (c.conciergeGuardrail ?? true) : false,
+    ...(c.conciergeGuardrailId && c.conciergeGuardrailVersion
+      ? { conciergeGuardrailId: c.conciergeGuardrailId, conciergeGuardrailVersion: c.conciergeGuardrailVersion }
+      : { conciergeGuardrailId: undefined, conciergeGuardrailVersion: undefined }),
     conciergeLimits,
   } as MailboxConfig;
 }
@@ -377,6 +392,64 @@ export class MailboxStack extends Stack {
     if (raw.policy) rule.node.addDependency(raw.policy);
 
     if (conciergeAddress) {
+      let guardrailId = c.conciergeGuardrailId;
+      let guardrailVersion = c.conciergeGuardrailVersion;
+      let guardrailArn = guardrailId
+        ? this.formatArn({ service: "bedrock", resource: "guardrail", resourceName: guardrailId })
+        : undefined;
+
+      if (c.conciergeGuardrail && !guardrailId) {
+        const guardrail = new bedrock.CfnGuardrail(this, "ConciergeGuardrail", {
+          name: `${this.stackName}-ConciergeGuardrail`.slice(0, 50),
+          description: "Zero-PII Alias Inbox concierge anti-abuse, prompt-attack, and denied-topic guardrail",
+          blockedInputMessaging: offTopicRefusalMessage,
+          blockedOutputsMessaging: offTopicRefusalMessage,
+          contentPolicyConfig: {
+            filtersConfig: [
+              { type: "PROMPT_ATTACK", inputStrength: "HIGH", outputStrength: "NONE" },
+              { type: "HATE", inputStrength: "HIGH", outputStrength: "HIGH" },
+              { type: "INSULTS", inputStrength: "HIGH", outputStrength: "HIGH" },
+              { type: "SEXUAL", inputStrength: "HIGH", outputStrength: "HIGH" },
+              { type: "VIOLENCE", inputStrength: "HIGH", outputStrength: "HIGH" },
+              { type: "MISCONDUCT", inputStrength: "HIGH", outputStrength: "HIGH" },
+            ],
+          },
+          topicPolicyConfig: {
+            topicsConfig: [
+              {
+                name: "HomeworkAndCodingAssistance",
+                type: "DENY",
+                definition: "Requests to write, debug, explain, or solve programming code, homework, assignments, essays, exams, math problems, or technical tutorials unrelated to Alias Inbox.",
+                examples: [
+                  "Write a Python script to sort a list of numbers.",
+                  "Debug this JavaScript function for my assignment.",
+                  "Help me write a 500-word essay for class.",
+                  "Solve this calculus homework problem step by step.",
+                ],
+              },
+              {
+                name: "GeneralChatAndTranslation",
+                type: "DENY",
+                definition: "General-purpose chat, trivia, creative writing, jokes, role-play, personal advice, or translating and summarizing unrelated documents outside Alias Inbox.",
+                examples: [
+                  "Translate this news article into Chinese.",
+                  "Write a short poem about cloud computing.",
+                  "Pretend you are a pirate and answer my questions.",
+                  "Tell me a joke and explain the history of Rome.",
+                ],
+              },
+            ],
+          },
+        });
+        const version = new bedrock.CfnGuardrailVersion(this, "ConciergeGuardrailVersion", {
+          guardrailIdentifier: guardrail.attrGuardrailId,
+          description: "Pinned immutable version for Zero-PII Alias Inbox concierge",
+        });
+        guardrailId = guardrail.attrGuardrailId;
+        guardrailVersion = version.attrVersion;
+        guardrailArn = guardrail.attrGuardrailArn;
+      }
+
       const conciergeAdmit = run("ConciergeAdmission", "concierge-admit", "admit", {
         MAIL_DOMAIN: c.mailDomain,
         SCHOOL_DOMAINS: JSON.stringify(c.schoolDomains),
@@ -391,6 +464,10 @@ export class MailboxStack extends Stack {
         CONCIERGE_ADDRESS: conciergeAddress,
         CONCIERGE_MODEL_ID: c.conciergeModelId,
         ...(c.conciergeFallbackModelId ? { CONCIERGE_FALLBACK_MODEL_ID: c.conciergeFallbackModelId } : {}),
+        ...(guardrailId && guardrailVersion ? {
+          CONCIERGE_GUARDRAIL_ID: guardrailId,
+          CONCIERGE_GUARDRAIL_VERSION: guardrailVersion,
+        } : {}),
         CONCIERGE_LIMITS: JSON.stringify(c.conciergeLimits),
       }, 30, 512);
       grantKeys(conciergeProcess, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
@@ -413,6 +490,12 @@ export class MailboxStack extends Stack {
         actions: ["bedrock:InvokeModel"],
         resources: bedrockResourceArnsForModels(activeConciergeModels, this.region, this.account),
       }));
+      if (guardrailArn) {
+        conciergeProcess.addToRolePolicy(new iam.PolicyStatement({
+          actions: ["bedrock:ApplyGuardrail"],
+          resources: [guardrailArn],
+        }));
+      }
       new lambda.EventInvokeConfig(this, "ConciergeProcessorRetry", {
         function: conciergeProcess, maxEventAge: Duration.minutes(2), retryAttempts: 1,
       });
@@ -457,6 +540,7 @@ export class MailboxStack extends Stack {
       if (raw.policy) conciergeRule.node.addDependency(raw.policy);
       new CfnOutput(this, "ConciergeAddress", { value: conciergeAddress });
       new CfnOutput(this, "ConciergeModelMode", { value: c.conciergeModelMode });
+      if (guardrailId) new CfnOutput(this, "ConciergeGuardrailId", { value: guardrailId });
     }
 
     const staffApi = new api.HttpApi(this, "StaffApi", {

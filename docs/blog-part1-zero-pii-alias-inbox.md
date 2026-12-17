@@ -110,7 +110,7 @@ Because KMS HMAC keys are non-exportable, supplying exported CSV mappings lets `
 
 ## Quick deployment & Zero-Free-Tier cost overview
 
-Clone and test locally (52 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
+Clone and test locally (54 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
 
 ```sh
 git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git

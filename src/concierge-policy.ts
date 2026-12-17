@@ -63,20 +63,44 @@ export function supportsTemperature(modelId: string): boolean {
   return !/(?:^|\.)amazon\.ergo/i.test(modelId);
 }
 
+export const offTopicRefusalMessage =
+  "I can only help with your Alias Inbox email aliases, recent 15-minute verification emails, and alias rotation. Please ask a question about your Alias Inbox.";
+
+const scopeRefusalPattern = /(?:(?:only\s+(?:help|assist|answer)\s+(?:with|about)|outside\s+(?:the\s+)?scope|limited\s+to).{0,120}(?:alias\s+inbox|email\s+alias|verification\s+(?:email|message|code)|rotation))|(?:(?:只能|僅能)(?:協助|回答|處理|协助|处理).{0,60}(?:alias\s+inbox|別名|驗證|别名|验证))/i;
+
 const cannotAnswerPattern = /(?:(?:\b(?:i\s+(?:cannot|can't|am\s+unable\s+to)|i'm\s+unable\s+to|unable\s+to)\s+(?:answer|assist|help|fulfill|process|handle|complete|determine|understand|resolve)\b)|(?:\b(?:i\s+(?:do\s+not|don't)\s+(?:know\s+how\s+to|understand)|i'm\s+not\s+sure\s+(?:how\s+to|what\s+you))\b)|(?:\b(?:cannot|can't)\s+(?:answer|assist\s+with|help\s+with|process|handle)\s+(?:this|your)\s+(?:request|question|inquiry)\b)|(?:(?:無法|不能|无法)(?:回答|協助|處理|协助|处理)))/i;
+
+export function isScopeRefusal(reply: string | undefined): boolean {
+  const trimmed = reply?.trim() ?? "";
+  return trimmed.length > 0 && scopeRefusalPattern.test(trimmed);
+}
 
 /**
  * Detects when a smaller primary model (e.g. Nova 2 Lite) returned a non-answer
  * or inability reply without providing an alias or actionable answer, so
  * nova2-ergo-fallback can escalate the request to Amazon Ergo 1.0.
+ * Proper on-policy scope refusals (off-topic/abuse requests) never escalate.
  */
 export function modelCannotAnswer(reply: string | undefined): boolean {
   const trimmed = reply?.trim() ?? "";
   if (!trimmed) return true;
+  if (isScopeRefusal(trimmed)) return false;
   if (trimmed.length < 400 && cannotAnswerPattern.test(trimmed) && !/@[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed)) {
     return true;
   }
   return false;
+}
+
+export function isGuardrailId(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9]{8,64}$/.test(value);
+}
+
+/**
+ * Production Bedrock Guardrails must pin a numbered version (e.g. "1", "2"),
+ * never mutable "DRAFT".
+ */
+export function isGuardrailVersion(value: unknown): value is string {
+  return typeof value === "string" && /^[1-9][0-9]{0,5}$/.test(value);
 }
 
 export function isConciergeLocalPart(value: unknown): value is string {
@@ -356,7 +380,7 @@ export function sanitizeConciergeReply(
   reply: string,
   origin: string,
   allowedLinks: readonly string[],
-  maxChars = 2500,
+  maxChars = 1500,
 ): string {
   const normalizedOrigin = origin.replace(/\/+$/, "").toLowerCase();
   const allowedExact = new Set(allowedLinks);
