@@ -30,9 +30,13 @@ flowchart LR
     Admin --> State
     Student --> KMS["KMS HMAC key"]
     Admin --> KMS
-    Admin -->|"Import Lambda only: invitations"| Sending["SES sending"]
+    Admin -->|"Import Lambda only: invites & rotation"| Sending["SES sending + Configuration Set<br/>10s/domain pacing & suppression"]
     Student -->|"Codes and alias copies"| Sending
     Sending --> School["School inbox"]
+    Sending -->|"Bounce & Complaint events"| FeedbackSNS["Amazon SNS (TLS)"]
+    FeedbackSNS --> Feedback["FeedbackProcessor Lambda<br/>KMS HMAC in RAM -> mailSuppressed"]
+    Feedback --> KMS
+    Feedback --> State
     Sender["Supported outside service"] -->|"SMTP to per-system alias"| Receiving["SES receiving"]
     DNS -.-> Receiving
     Receiving --> Pipeline["MailAdmission & MailProcessor Lambdas<br/>Private S3 mail staging"]
@@ -44,7 +48,7 @@ flowchart LR
     Concierge --> KMS
     Concierge --> State
     Concierge --> Messages
-    Concierge --> Bedrock["Amazon Bedrock<br/>Amazon Ergo 1.0 / Nova 2 Lite (zero PII)"]
+    Concierge --> Bedrock["Amazon Bedrock<br/>Amazon Ergo 1.0 / Nova 2 Lite + Guardrail"]
     Concierge -->|"Threaded reply to verified From"| Sending
 ```
 
