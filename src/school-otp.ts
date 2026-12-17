@@ -19,7 +19,7 @@ export async function requestOtp(input: unknown) {
   if (!email) return result;
   const entry = await get<Allowlisted>(state, await emailKey(email));
   const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;
-  if (!account?.invited || account.status === "disabled") return result;
+  if (!account?.invited || account.status === "disabled" || account.mailSuppressed) return result;
   const code = String(randomInt(100_000_000)).padStart(8, "0");
   const mac = await otpDigest(challenge, code);
   const time = now();

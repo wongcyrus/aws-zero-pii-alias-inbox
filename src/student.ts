@@ -302,6 +302,7 @@ async function emailAddressCopy(input: Record<string, unknown>, event: APIGatewa
   const email = await matchingSchoolEmail(input.email, account.id);
   if (!email) throw wrongSchoolEmail();
   const result = await sendAliasCopy(email, account);
+  if (result === "suppressed") throw new RequestError(403, "Outbound email to your address is suppressed after a bounce or complaint. Contact an administrator.");
   if (result === "throttled") throw new RequestError(429, "Wait a minute before requesting another copy");
   if (result === "failed") throw new RequestError(503, "Couldn't email the address. Try again in a minute");
   return json({ message: "A copy was sent to your invited email address." });

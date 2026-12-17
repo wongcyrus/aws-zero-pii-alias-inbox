@@ -41,6 +41,9 @@ export type Account = {
   recoveryHash?: string;
   invited?: boolean;
   otpOnly?: boolean;
+  mailSuppressed?: boolean;
+  mailSuppressedReason?: "permanent_bounce" | "complaint";
+  mailSuppressedAt?: number;
 };
 export type Allowlisted = { id: string; enabled: boolean };
 export type Alias = { id: string; system?: string; enabled?: boolean; expiresAt?: number };

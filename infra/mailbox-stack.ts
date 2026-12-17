@@ -9,7 +9,7 @@ import {
   aws_lambda_event_sources as sources,
   aws_route53 as dns, aws_route53_targets as dnsTargets,
   aws_s3 as s3, aws_s3_deployment as deployment, aws_ses as ses,
-  aws_secretsmanager as secrets, aws_sqs as sqs,
+  aws_secretsmanager as secrets, aws_sns as sns, aws_sqs as sqs,
 } from "aws-cdk-lib";
 import type { StackProps } from "aws-cdk-lib";
 import type { Construct } from "constructs";
@@ -261,6 +261,22 @@ export class MailboxStack extends Stack {
         memorySize,
         logGroup: new logs.LogGroup(this, `${name}Logs`, { retention: logs.RetentionDays.ONE_WEEK }),
       });
+    const sendingConfigSet = new ses.ConfigurationSet(this, "SendingConfigurationSet", {
+      suppressionReasons: ses.SuppressionReasons.BOUNCES_AND_COMPLAINTS,
+    });
+    const feedbackTopic = new sns.Topic(this, "SendingFeedbackTopic", {
+      enforceSSL: true,
+    });
+    sendingConfigSet.addEventDestination("BounceComplaintFeedback", {
+      destination: ses.EventDestination.snsTopic(feedbackTopic),
+      events: [ses.EmailSendingEvent.BOUNCE, ses.EmailSendingEvent.COMPLAINT],
+    });
+    const sendingConfigSetArn = this.formatArn({
+      service: "ses",
+      resource: "configuration-set",
+      resourceName: sendingConfigSet.configurationSetName,
+    });
+
     const allowlistEnv = {
       STATE_TABLE: durable.tableName, MAC_KEY: mac.keyArn,
       MAIL_DOMAIN: c.mailDomain, SCHOOL_DOMAINS: JSON.stringify(c.schoolDomains),
@@ -271,8 +287,17 @@ export class MailboxStack extends Stack {
       EPHEMERAL_TABLE: ephemeral.tableName,
       ORIGIN: origin,
       VERIFICATION_SENDER: verificationSender,
+      SES_CONFIGURATION_SET: sendingConfigSet.configurationSetName,
       ...(conciergeAddress ? { CONCIERGE_ADDRESS: conciergeAddress } : {}),
     };
+    const feedback = run("FeedbackProcessor", "ses-feedback", "processFeedback", allowlistEnv, 15);
+    grantKeys(feedback, durable, ["GetItem"], ["WL#*"]);
+    grantKeys(feedback, durable, ["UpdateItem"], ["ACCOUNT#*"]);
+    mac.grant(feedback, "kms:GenerateMac");
+    feedback.addEventSource(new sources.SnsEventSource(feedbackTopic));
+    new watch.Alarm(this, "FeedbackProcessorErrors", {
+      metric: feedback.metricErrors({ period: Duration.minutes(5) }), threshold: 1, evaluationPeriods: 1,
+    });
     const admin = run("AdminImport", "admin", "handler", { ...allowlistEnv, ...verificationEnv }, 29);
     grantKeys(admin, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
     grantKeys(admin, durable, ["PutItem", "UpdateItem"], ["WL#*", "ACCOUNT#*", "ALIAS#*"]);
@@ -318,7 +343,10 @@ export class MailboxStack extends Stack {
     for (const fn of student ? [admin, student] : [admin]) {
       fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ["ses:SendEmail"],
-        resources: [this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain })],
+        resources: [
+          this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain }),
+          sendingConfigSetArn,
+        ],
         conditions: { StringEquals: { "ses:FromAddress": verificationSender } },
       }));
     }
@@ -462,6 +490,7 @@ export class MailboxStack extends Stack {
         RAW_BUCKET: raw.bucketName,
         ORIGIN: origin,
         CONCIERGE_ADDRESS: conciergeAddress,
+        SES_CONFIGURATION_SET: sendingConfigSet.configurationSetName,
         CONCIERGE_MODEL_ID: c.conciergeModelId,
         ...(c.conciergeFallbackModelId ? { CONCIERGE_FALLBACK_MODEL_ID: c.conciergeFallbackModelId } : {}),
         ...(guardrailId && guardrailVersion ? {
@@ -479,7 +508,10 @@ export class MailboxStack extends Stack {
       raw.grantDelete(conciergeProcess, "mail/*");
       conciergeProcess.addToRolePolicy(new iam.PolicyStatement({
         actions: ["ses:SendEmail"],
-        resources: [this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain })],
+        resources: [
+          this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain }),
+          sendingConfigSetArn,
+        ],
         conditions: { StringEquals: { "ses:FromAddress": conciergeAddress } },
       }));
       const activeConciergeModels = [
@@ -643,5 +675,6 @@ export class MailboxStack extends Stack {
     new CfnOutput(this, "AllowlistExportEndpoint", { value: `${staffApi.apiEndpoint}/staff/allowlist-export` });
     new CfnOutput(this, "AllowlistExportInvokeArn", { value: staffApi.arnForExecuteApi("POST", "/staff/allowlist-export/*", "$default") });
     new CfnOutput(this, "ReceiptRuleSetName", { value: rulesName });
+    new CfnOutput(this, "SendingConfigurationSetName", { value: sendingConfigSet.configurationSetName });
   }
 }

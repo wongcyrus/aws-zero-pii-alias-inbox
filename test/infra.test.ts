@@ -320,3 +320,50 @@ test("Concierge provisions an immutable Bedrock Guardrail by default, scopes App
   assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeGuardrailId: "abc12345def", conciergeGuardrailVersion: "DRAFT" }));
   assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeGuardrailId: "abc12345def" }));
 });
+
+test("SES Configuration Set routes bounces and complaints to Zero-PII FeedbackProcessor with least-privilege IAM", () => {
+  const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const template = Template.fromStack(new MailboxStack(new App(), "FeedbackStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true }),
+  }));
+
+  template.resourceCountIs("AWS::SES::ConfigurationSet", 1);
+  template.resourceCountIs("AWS::SES::ConfigurationSetEventDestination", 1);
+  template.resourceCountIs("AWS::SNS::Topic", 1);
+  template.hasResourceProperties("AWS::SES::ConfigurationSetEventDestination", {
+    EventDestination: Match.objectLike({
+      Enabled: true,
+      MatchingEventTypes: Match.arrayWith(["bounce", "complaint"]),
+    }),
+  });
+  template.hasOutput("SendingConfigurationSetName", {});
+
+  const feedbackPolicy = Object.entries(template.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("FeedbackProcessorServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(feedbackPolicy);
+  const stmts = feedbackPolicy.Properties.PolicyDocument.Statement as Array<{
+    Action: string | string[];
+    Condition?: Record<string, Record<string, string | string[]>>;
+  }>;
+  const actions = stmts.flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]));
+  assert.equal(actions.includes("kms:GenerateMac"), true);
+  assert.equal(actions.includes("dynamodb:GetItem"), true);
+  assert.equal(actions.includes("dynamodb:UpdateItem"), true);
+  assert.equal(actions.some((a) => a.startsWith("ses:") || a.startsWith("bedrock:") || a.startsWith("s3:")), false);
+
+  // FeedbackProcessor must never read/write ALIAS#*
+  const aliasAccess = stmts.filter((s) => {
+    const keys = s.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"] ?? [];
+    return (Array.isArray(keys) ? keys : [keys]).some((k) => k.startsWith("ALIAS#"));
+  });
+  assert.deepEqual(aliasAccess, []);
+
+  // AdminImport & ConciergeProcessor receive SES_CONFIGURATION_SET
+  const adminFn = Object.entries(template.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("AdminImport"))?.[1];
+  const conciergeFn = Object.entries(template.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("ConciergeProcessor"))?.[1];
+  assert.ok(adminFn?.Properties.Environment.Variables.SES_CONFIGURATION_SET);
+  assert.ok(conciergeFn?.Properties.Environment.Variables.SES_CONFIGURATION_SET);
+});

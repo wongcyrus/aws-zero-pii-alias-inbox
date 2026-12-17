@@ -269,3 +269,23 @@ export async function revokeAddress(pk: string) {
   }
   return "revoked";
 }
+
+export async function unsuppressAddress(pk: string) {
+  const existing = await get<Allowlisted>(state, pk);
+  if (!existing) return "missing";
+  if (!existing.enabled) return "disabled";
+  const account = await get<Account>(state, `ACCOUNT#${existing.id}`);
+  if (!account || account.status === "disabled") return "disabled";
+  if (!account.mailSuppressed) return "not-suppressed";
+  await transact([
+    { Update: {
+      TableName: state,
+      Key: { pk: `ACCOUNT#${existing.id}` },
+      UpdateExpression: "REMOVE mailSuppressed, mailSuppressedReason, mailSuppressedAt",
+      ConditionExpression: "#status <> :disabled AND epoch = :epoch",
+      ExpressionAttributeNames: { "#status": "status" },
+      ExpressionAttributeValues: { ":disabled": "disabled", ":epoch": account.epoch },
+    } },
+  ]);
+  return "unsuppressed";
+}

@@ -9,7 +9,7 @@ type BatchResult = {
   pacingSeconds?: number;
 };
 
-const usage = "Usage: npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' [--system <id>] [--invite|--resend-invite|--revoke|--rotate|--cutover] [--grace-days <0..30>|--immediate] [--notify]";
+const usage = "Usage: npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' [--system <id>] [--invite|--resend-invite|--revoke|--rotate|--cutover|--unsuppress] [--grace-days <0..30>|--immediate] [--notify]";
 
 function parseArgs(argv: string[]) {
   const [file, endpoint, ...rest] = argv;
@@ -20,7 +20,7 @@ function parseArgs(argv: string[]) {
   let notify = false;
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
-    if (["--invite", "--resend-invite", "--revoke", "--rotate", "--cutover"].includes(arg)) {
+    if (["--invite", "--resend-invite", "--revoke", "--rotate", "--cutover", "--unsuppress"].includes(arg)) {
       if (action) throw new OperatorError(usage);
       action = arg.slice(2);
     } else if (arg === "--system") {

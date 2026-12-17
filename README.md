@@ -150,7 +150,10 @@ npm run import-allowlist -- selected-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --
 npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app --rotate --grace-days 7 --notify
 npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app --cutover
 npm run import-allowlist -- leaving-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --revoke
+npm run import-allowlist -- fixed-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --unsuppress
 ```
+
+Outbound SES sends (invitations, rotation notices, sign-in codes, alias copies, and concierge replies) use a dedicated **SES Configuration Set** (`SendingConfigurationSet`) with bounce/complaint suppression enabled and an SNS event destination routed to `FeedbackProcessor`. On any permanent bounce or complaint, `FeedbackProcessor` hashes the recipient email **in Lambda RAM** via KMS HMAC-256 (`WL#v1#...`), marks the opaque `ACCOUNT#<id>` suppressed (`mailSuppressed = true`) without storing the email or linking aliases, and immediately stops future outbound sends (and Bedrock calls) until an admin clears suppression with `--unsuppress`.
 
 ### Offline encrypted backup and cross-account DR
 

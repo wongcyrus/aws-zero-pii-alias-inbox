@@ -1,7 +1,7 @@
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
 import {
   cutoverSystemAlias, emailKey, importAddress, resolveSystem,
-  revokeAddress, revokeSystemAlias, rotateSystemAlias, schoolEmail,
+  revokeAddress, revokeSystemAlias, rotateSystemAlias, schoolEmail, unsuppressAddress,
 } from "./allowlist.js";
 import { sendRotationNotice, sendTeacherInvitation } from "./verification.js";
 import { get, state } from "./db.js";
@@ -27,7 +27,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     let input: AdminRequest | null;
     try { input = JSON.parse(event.body); } catch { input = null; }
     const action = input?.action;
-    const validActions = new Set(["import", "invite", "resend-invite", "revoke", "rotate", "cutover"]);
+    const validActions = new Set(["import", "invite", "resend-invite", "revoke", "rotate", "cutover", "unsuppress"]);
     if (!input || typeof input !== "object" || Array.isArray(input) || !action || !validActions.has(action) || !Array.isArray(input.addresses) || !input.addresses.length) {
       return { statusCode: 400, headers, body: '{"error":"Invalid batch"}' };
     }
@@ -77,6 +77,10 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       if (action === "revoke") {
         const status = system ? await revokeSystemAlias(pk, system.id) : await revokeAddress(pk);
         results.push({ row: index + 1, status });
+        continue;
+      }
+      if (action === "unsuppress") {
+        results.push({ row: index + 1, status: await unsuppressAddress(pk) });
         continue;
       }
       const current = action === "resend-invite" ? await get<Allowlisted>(state, pk) : undefined;

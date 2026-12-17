@@ -42,6 +42,7 @@ const origin = process.env.ORIGIN?.trim() ?? "";
 const region = process.env.AWS_REGION ?? "us-east-1";
 const schoolDomains: string[] = JSON.parse(process.env.SCHOOL_DOMAINS ?? "[]");
 const conciergeAddress = (process.env.CONCIERGE_ADDRESS ?? `${defaultConciergeLocalPart}@${mailDomain}`).toLowerCase();
+const configurationSet = process.env.SES_CONFIGURATION_SET?.trim() || undefined;
 const conciergeModelId = process.env.CONCIERGE_MODEL_ID ?? defaultConciergeModelId;
 const conciergeFallbackModelId = process.env.CONCIERGE_FALLBACK_MODEL_ID?.trim() || undefined;
 const conciergeGuardrailId = process.env.CONCIERGE_GUARDRAIL_ID?.trim() || undefined;
@@ -603,6 +604,7 @@ async function sendConciergeReply(params: {
   await ses.send(new SendEmailCommand({
     FromEmailAddress: conciergeAddress,
     Destination: { ToAddresses: [params.toEmail] },
+    ...(configurationSet ? { ConfigurationSetName: configurationSet } : {}),
     Content: {
       Simple: {
         Subject: { Data: params.subject, Charset: "UTF-8" },
@@ -649,7 +651,7 @@ export async function processConcierge(event: SESEvent) {
     // Zero-PII lookup: real school email is hashed via KMS HMAC in memory only and never persisted.
     const entry = await get<Allowlisted>(state, await emailKey(candidate.fromEmail));
     const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;
-    if (!account || account.status === "disabled") return;
+    if (!account || account.status === "disabled" || account.mailSuppressed) return;
 
     const quota = await reserveConciergeQuota(account.id, conciergeLimits, time);
 

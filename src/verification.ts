@@ -9,12 +9,14 @@ const mail = new SESv2Client({});
 const origin = process.env.ORIGIN?.trim() ?? "";
 const conciergeAddress = process.env.CONCIERGE_ADDRESS?.trim() ?? "";
 const verificationSender = process.env.VERIFICATION_SENDER!;
+const configurationSet = process.env.SES_CONFIGURATION_SET?.trim() || undefined;
 export const emailRecovery = process.env.SCHOOL_EMAIL_RECOVERY === "true";
 
 export async function sendSchoolMail(email: string, subject: string, body: string) {
   await mail.send(new SendEmailCommand({
     FromEmailAddress: verificationSender,
     Destination: { ToAddresses: [email] },
+    ...(configurationSet ? { ConfigurationSetName: configurationSet } : {}),
     Content: { Simple: { Subject: { Data: subject }, Body: { Text: { Data: body } } } },
   }), { abortSignal: AbortSignal.timeout(4000) });
 }
@@ -23,6 +25,7 @@ export async function sendTeacherInvitation(email: string, pk: string, resend = 
   const entry = await get<Allowlisted>(state, pk);
   const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;
   if (!account || account.status === "disabled") return "inactive";
+  if (account.mailSuppressed) return "suppressed";
   if (!account.invited) {
     try {
       await transact([{ Update: {
@@ -104,7 +107,7 @@ export async function sendEmailRecovery(email: string, pk: string) {
   const eligible = await get<Allowlisted>(state, pk);
   if (!eligible?.enabled) return "inactive";
   const account = await get<Account>(state, `ACCOUNT#${eligible.id}`);
-  if (!account || account.status !== "active") return "inactive";
+  if (!account || account.status !== "active" || account.mailSuppressed) return "inactive";
   const token = opaque();
   const time = now();
   try {
@@ -137,6 +140,10 @@ export async function sendEmailRecovery(email: string, pk: string) {
 }
 
 export async function sendRotationNotice(email: string, pk: string, systemId: string, expiresAt?: number) {
+  const entry = await get<Allowlisted>(state, pk);
+  const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;
+  if (!account || account.status === "disabled") return "inactive";
+  if (account.mailSuppressed) return "suppressed";
   const timeMs = Date.now();
   const time = Math.floor(timeMs / 1000);
   const nextInviteAt = timeMs + teacherInviteSpacingSeconds * 1000;
@@ -178,6 +185,7 @@ export async function sendRotationNotice(email: string, pk: string, systemId: st
 }
 
 export async function sendAliasCopy(email: string, account: Account) {
+  if (account.mailSuppressed) return "suppressed";
   const time = now();
   try {
     await transact([
