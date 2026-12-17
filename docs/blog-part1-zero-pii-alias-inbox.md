@@ -77,6 +77,15 @@ Public web traffic, IAM-authenticated staff operations, inbound verification mai
 4. **Zero-PII AI Email Concierge Plane (`concierge-only` / `both`):**
    - Covered in depth in **[Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)**—lets users email `helper@inbox.example.edu` directly from their school inbox without logging in.
 
+### Zero-PII SES bounce, complaint & sending-pacing controls
+
+Protecting Amazon SES reputation without storing PII or linking identities across systems requires handling **both** directions cleanly:
+
+- **Downstream apps to aliases (often SES-to-SES):** Because aliases are receive-only and never forward to external ISPs, downstream senders do not trigger consumer complaint loops. When a retiring alias expires or is revoked, `MailAdmission` returns `STOP_RULE` (silent drop) instead of a 550 bounce—preventing backscatter and protecting SES-to-SES sender bounce rates. Each alias maps to one `(user, system)` pair, so delivery telemetry on System A can never correlate to System B or the user's real email.
+- **Our SES to real school inboxes (invites, OTPs, rotation notices, concierge replies):**
+  - **Proactive pacing:** Batch invitations and rotation notices enforce a server-side **10-second per-domain pacing slot** (`RATE#SCHOOLINVITE#<sha256(domain)>`) so institutional mail gateways (such as Microsoft 365 or Cisco IronPort) are never hit with burst-triggered soft bounces or spam throttling.
+  - **Reactive Zero-PII suppression:** All outbound `SendEmail` calls tag a dedicated **SES Configuration Set** (`SendingConfigurationSet` with `BOUNCES_AND_COMPLAINTS` suppression) that streams `BOUNCE` and `COMPLAINT` events over TLS-only **Amazon SNS** to a least-privilege `FeedbackProcessor` Lambda (`kms:GenerateMac`, `GetItem` on `WL#*`, `UpdateItem` on `ACCOUNT#*`—zero access to `ALIAS#*`). On a **permanent bounce** (ignoring transient soft bounces) or **complaint**, `FeedbackProcessor` hashes the recipient email in RAM via KMS HMAC-256, sets `mailSuppressed = true` on the opaque `ACCOUNT#<id>`, and discards the raw payload. All outbound sends (and Bedrock concierge calls) immediately skip suppressed accounts until an admin clears suppression with `--unsuppress`.
+
 ---
 
 ## Web portal experience
@@ -112,7 +121,7 @@ Because KMS HMAC keys are non-exportable, supplying exported CSV mappings lets `
 
 ## Quick deployment & Zero-Free-Tier cost overview
 
-Clone and test locally (54 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
+Clone and test locally (57 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
 
 ```bash
 git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git

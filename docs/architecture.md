@@ -136,6 +136,8 @@ flowchart TD
 
 For accepted verification email, the inbox displays the subject and a bounded plain-text body (converted via `mailparser` and `html-to-text`), not the raw MIME, rendered HTML, or attachments. Only approved extracted links are clickable. The API enforces the 15-minute cutoff even if physical deletion has not run yet. DynamoDB TTL and the S3 lifecycle policy provide fallback cleanup.
 
+For **outbound SES bounce and complaint handling**, every outbound send uses a dedicated `SendingConfigurationSet` (`BOUNCES_AND_COMPLAINTS` suppression) that streams `BOUNCE` and `COMPLAINT` events over a TLS-only SNS topic (`SendingFeedbackTopic`) to `FeedbackProcessor`. On permanent bounces (ignoring transient soft bounces) or complaints, `FeedbackProcessor` hashes the recipient in RAM via `KMS GenerateMac`, sets `mailSuppressed = true` on the opaque `ACCOUNT#<id>` (with zero IAM access to `ALIAS#*`), and drops the raw payload—immediately stopping future outbound sends and Bedrock concierge calls until an admin runs `--unsuppress`.
+
 ## Zero-PII AI Email Concierge (opt-in)
 
 When `emailConcierge: true` is configured, students can email the deployment's assistant address (default `helper@<mailDomain>`) directly from their institutional inbox without logging into the web portal. Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), the concierge adapts that SES + Strands Agents pattern for strict Zero-PII privacy and hard rate/token budgets:
