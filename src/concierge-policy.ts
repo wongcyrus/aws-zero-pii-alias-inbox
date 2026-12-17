@@ -19,17 +19,21 @@ export const defaultConciergeLimits: ConciergeLimits = {
   maxRequestsPerDay: 50,
   globalMaxRequestsPerDay: 1000,
   maxInputChars: 1200,
-  maxOutputTokens: 384,
+  maxOutputTokens: 1024,
   maxToolTurns: 3,
   maxTokensPerUserPerDay: 15_000,
   globalMaxTokensPerDay: 300_000,
 };
 
 export const defaultConciergeLocalPart = "helper";
-export const defaultConciergeModelId = "us.amazon.nova-2-lite-v1:0";
+export const defaultConciergeModelId = "us.amazon.ergo-1.0";
 
 const reservedLocalParts = new Set(["verify", "noreply", "no-reply", "postmaster", "abuse", "mailer-daemon"]);
 const geoPrefixPattern = /^(us|eu|apac|global|us-gov|au|jp|ca)\.(.+)$/;
+
+export function supportsTemperature(modelId: string): boolean {
+  return !/(?:^|\.)amazon\.ergo/i.test(modelId);
+}
 
 export function isConciergeLocalPart(value: unknown): value is string {
   return typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(value) && !reservedLocalParts.has(value);
@@ -50,7 +54,7 @@ export function parseConciergeLimits(value: unknown): ConciergeLimits {
     maxRequestsPerDay: [1, 1000],
     globalMaxRequestsPerDay: [1, 50_000],
     maxInputChars: [100, 4000],
-    maxOutputTokens: [64, 1024],
+    maxOutputTokens: [64, 2048],
     maxToolTurns: [1, 6],
     maxTokensPerUserPerDay: [500, 500_000],
     globalMaxTokensPerDay: [1000, 10_000_000],

@@ -11,7 +11,7 @@ Almost every modern application—identity providers like Amazon Cognito, cloud 
 - **Zero PII in downstream systems:** Every connected app (such as an Amazon Cognito User Pool using `EMAIL_OTP`, password reset, and passkeys) never sees a user's real email address—only an admin-assigned, random five-word alias unique to that specific system.
 - **Purpose-built for login, OTP, and forgot-password only:** Rather than running a permanent webmail server, the inbox is strictly receive-only, converts approved emails to safe plain text, and automatically deletes every message **15 minutes after receipt**.
 - **One place to hide PII (without storing raw PII at rest):** Even inside the gateway itself, Amazon DynamoDB never stores raw institutional email addresses—only an **AWS KMS HMAC-256** digest.
-- **Zero-login AI Email Concierge (inspired by the AWS SES + Strands Agents pattern):** Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), an opt-in conversational email assistant built with the **Strands Agents TypeScript SDK** and **Amazon Bedrock (Amazon Nova 2 Lite)** lets students email a dedicated assistant address (`helper@inbox.example.edu`) from their school inbox to retrieve per-system aliases, rotation status, or recent OTP codes—with zero web login, zero stored email addresses, and strict per-user and fleet-wide rate and token limits.
+- **Zero-login AI Email Concierge (inspired by the AWS SES + Strands Agents pattern):** Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), an opt-in conversational email assistant built with the **Strands Agents TypeScript SDK** and **Amazon Bedrock**—supporting both **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (`us.amazon.ergo-1.0`, default) and **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`)—lets students email a dedicated assistant address (`helper@inbox.example.edu`) from their school inbox to retrieve per-system aliases, rotation status, or recent OTP codes—with zero web login, zero stored email addresses, and strict per-user and fleet-wide rate and token limits.
 - **Easy, lockout-free email rotation:** Administrators can rotate a user's alias for any individual system whenever needed using a two-phase dual-active grace window (or immediate emergency cutover), without touching other systems or breaking passkeys.
 
 In this post, we walk through the closed-loop privacy design, the four-plane serverless AWS architecture, the Zero-PII Strands Agents email concierge, admin-managed per-system isolation, two-phase email rotation, portal UX, encrypted offline disaster recovery, flexible deployment modes (`concierge-only`, `web-only`, or `both`), and the zero-free-tier cost profile (starting at `$1.80/month` fixed baseline in `concierge-only` mode).
@@ -83,11 +83,11 @@ A core design principle of AWS Zero-PII Alias Inbox is **strict separation of en
 ### 4. Zero-PII AI Email Concierge plane (opt-in)
 - **Dedicated SES Receipt Rule (`student-mailbox-concierge`):** Matches only the configured assistant address (for example, `helper@inbox.example.edu`) with TLS required and spam/virus scanning enabled.
 - **Stateless Admission Lambda (`ConciergeAdmission`, 18 KB bundle):** Runs synchronously (`RequestResponse`) with **zero IAM data permissions** to enforce SPF verification, envelope alignment, school-domain membership, and RFC 3834 loop protection before a single byte is staged in S3.
-- **Isolated Strands Agent Lambda (`ConciergeProcessor`):** Runs asynchronously (`Event`) with the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) backed by **Amazon Bedrock (Amazon Nova 2 Lite)** (`us.amazon.nova-2-lite-v1:0`). Its IAM policy is strictly separated from `MailProcessor`: read-only access to `WL#*`, `ACCOUNT#*`, and `ShortLivedMessages` (plus first-email `pending → active` activation on `ACCOUNT#*`), `RATE#CONCIERGE#*` counters in `EphemeralAuth`, `kms:GenerateMac`, `ses:SendEmail` conditioned on `ses:FromAddress = helper@inbox.example.edu`, and least-privilege `bedrock:InvokeModel` scoped solely to the cross-region inference profile and underlying foundation model ARNs—never `bedrock:*`.
+- **Isolated Strands Agent Lambda (`ConciergeProcessor`):** Runs asynchronously (`Event`) with the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) backed by **Amazon Bedrock** (default **`us.amazon.ergo-1.0`**, Amazon Ergo 1.0; also supports **`us.amazon.nova-2-lite-v1:0`**, Amazon Nova 2 Lite). Its IAM policy is strictly separated from `MailProcessor`: read-only access to `WL#*`, `ACCOUNT#*`, and `ShortLivedMessages` (plus first-email `pending → active` activation on `ACCOUNT#*`), `RATE#CONCIERGE#*` counters in `EphemeralAuth`, `kms:GenerateMac`, `ses:SendEmail` conditioned on `ses:FromAddress = helper@inbox.example.edu`, and least-privilege `bedrock:InvokeModel` scoped solely to the cross-region inference profile and underlying foundation model ARNs—never `bedrock:*`.
 
 ---
 
-## Zero-PII AI Email Concierge with Strands Agents and Amazon Nova 2 Lite
+## Zero-PII AI Email Concierge with Strands Agents and Amazon Ergo 1.0
 
 This feature was directly inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), which demonstrates how **Amazon SES** and **Strands Agents** turn email itself into a natural conversational interface for users.
 
@@ -232,7 +232,7 @@ You can deploy **only the Email Concierge**, **only the Web UI**, or **both** us
 
 | Mode | What is deployed | Required settings in `mailbox.config.json` | Optional / mode-specific settings |
 | :--- | :--- | :--- | :--- |
-| **`concierge-only`** | SES inbound + Zero-PII AI Email Concierge (Strands + Nova 2 Lite) + Staff IAM API + KMS + DynamoDB (**no WAF, CloudFront, ACM, Secrets Manager, or Web UI**) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`, `deploymentMode: "concierge-only"` (`webDomain` is **not required**) | `conciergeLocalPart` (default `helper`), `conciergeModelId` (default `us.amazon.nova-2-lite-v1:0`), `conciergeLimits`, `manageSenderDmarc`, `activeReceiptRuleSet` |
+| **`concierge-only`** | SES inbound + Zero-PII AI Email Concierge (Strands + Ergo 1.0 / Nova 2) + Staff IAM API + KMS + DynamoDB (**no WAF, CloudFront, ACM, Secrets Manager, or Web UI**) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`, `deploymentMode: "concierge-only"` (`webDomain` is **not required**) | `conciergeLocalPart` (default `helper`), `conciergeModelId` (default `us.amazon.ergo-1.0`, or `us.amazon.nova-2-lite-v1:0`), `conciergeLimits`, `manageSenderDmarc`, `activeReceiptRuleSet` |
 | **`web-only`** | Passkey / Email OTP Web Portal (CloudFront + WAF + Secrets Manager + StudentApi) + SES alias inbound + Staff IAM API (**no Bedrock / AI Concierge**) | All core settings above **plus** `webDomain` + `deploymentMode: "web-only"` | `captchaProtection`, `schoolEmailOtp`, `schoolEmailRecovery`, `webPush`, `manageSenderDmarc`, `activeReceiptRuleSet` |
 | **`both`** | Full Web Portal (showing dynamic pre-login Email Assistant card) **plus** Zero-PII AI Email Concierge | All core settings above **plus** `webDomain` + `deploymentMode: "both"` | All web settings **and** all concierge settings |
 
@@ -264,14 +264,14 @@ Example `mailbox.config.json` snippet for `concierge-only` or `both`:
   "deploymentMode": "both",
   "emailConcierge": true,
   "conciergeLocalPart": "helper",
-  "conciergeModelId": "us.amazon.nova-2-lite-v1:0",
+  "conciergeModelId": "us.amazon.ergo-1.0",
   "conciergeLimits": {
     "cooldownSeconds": 30,
     "maxRequestsPerHour": 15,
     "maxRequestsPerDay": 50,
     "globalMaxRequestsPerDay": 1000,
     "maxInputChars": 1200,
-    "maxOutputTokens": 384,
+    "maxOutputTokens": 1024,
     "maxToolTurns": 3,
     "maxTokensPerUserPerDay": 15000,
     "globalMaxTokensPerDay": 300000
@@ -316,10 +316,10 @@ Because the AWS Free Tier expires after 12 months or is shared across AWS Organi
 | **Route 53** (1 public hosted zone; `$0` if reusing an existing zone) | $0.50 | $0.50 | $0.50 |
 | **CloudWatch Alarms** (`$0.10`/alarm/month) | $0.30 | $0.20 | $0.30 |
 | **Amazon SES** (inbound + 256 KB chunks + outbound sends) | $0.39 | $0.29 | $0.44 |
-| **Amazon Bedrock** (Nova 2 Lite, `500` tool-use replies; `$0` when idle) | $0.82 | $0.00 | $0.82 |
+| **Amazon Bedrock** (`us.amazon.ergo-1.0`, `500` replies: `$1.21`; or `us.amazon.nova-2-lite-v1:0`: `$0.82`; `$0` when idle) | $1.21 | $0.00 | $1.21 |
 | **HTTP API, DynamoDB, Lambda, S3, KMS API, DNS queries, CW Logs** | $0.16 | $0.24 | $0.28 |
 | **Fixed baseline (at zero traffic)** | **$1.80 / mo** | **$9.10–$9.40 / mo** | **$9.20–$9.50 / mo** |
-| **Estimated pilot total (Zero Free Tier)** | **~$3.17 / mo** | **~$9.83–$10.53 / mo** | **~$10.94–$11.64 / mo** |
+| **Estimated pilot total (Zero Free Tier, Ergo 1.0)** | **~$3.56 / mo** | **~$9.83–$10.53 / mo** | **~$11.33–$12.03 / mo** |
 
 *(See [docs/costs.md](costs.md) for full unit rates, Web Push add-on costs, and budget alert recommendations.)*
 

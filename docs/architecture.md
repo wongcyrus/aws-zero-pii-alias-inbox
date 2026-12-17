@@ -43,7 +43,7 @@ flowchart LR
     Concierge --> KMS
     Concierge --> State
     Concierge --> Messages
-    Concierge --> Bedrock["Amazon Bedrock<br/>Amazon Nova 2 Lite (zero PII)"]
+    Concierge --> Bedrock["Amazon Bedrock<br/>Amazon Ergo 1.0 / Nova 2 Lite (zero PII)"]
     Concierge -->|"Threaded reply to verified From"| Sending
 ```
 
@@ -152,7 +152,7 @@ flowchart TD
     Rate -->|"No"| Notice["Send $0 non-LLM rate-limit notice<br/>(max 1 per 10 min) + delete S3"]
     Rate -->|"Yes"| Budget{"Within per-user & global<br/>daily LLM token budget?"}
     Budget -->|"No"| Fallback["Send $0 deterministic alias & code<br/>summary + delete S3"]
-    Budget -->|"Yes"| Agent["Strands Agents SDK + Amazon Nova 2 Lite<br/>Server-bound Zod tools + InvokeLimits<br/>(email scrubbed, zero PII sent)"]
+    Budget -->|"Yes"| Agent["Strands Agents SDK + Amazon Ergo 1.0 (or Nova 2 Lite)<br/>Server-bound Zod tools + InvokeLimits<br/>(email scrubbed, zero PII sent)"]
     Agent --> Record["Record exact token usage in EphemeralAuth<br/>Send threaded reply strictly to verified From"]
     Record --> Delete["Delete staged raw MIME in finally"]
 ```

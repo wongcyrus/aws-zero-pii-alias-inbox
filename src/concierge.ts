@@ -19,6 +19,7 @@ import {
   sanitizeConciergeReply,
   sanitizeUserQuestion,
   stripUntrustedUrlsFromText,
+  supportsTemperature,
   type ConciergeAccountSnapshot,
   type ConciergeAliasView,
   type ConciergeLimits,
@@ -369,7 +370,7 @@ export async function runConciergeAgent(params: {
     modelId: params.modelId,
     region: params.awsRegion ?? region,
     maxTokens: perCallMaxTokens,
-    temperature: 0.2,
+    ...(supportsTemperature(params.modelId) ? { temperature: 0.2 } : {}),
     stream: false,
     clientConfig: {
       maxAttempts: 5,

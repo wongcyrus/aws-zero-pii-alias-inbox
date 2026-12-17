@@ -21,6 +21,7 @@ import {
   sanitizeConciergeReply,
   sanitizeUserQuestion,
   stripUntrustedUrlsFromText,
+  supportsTemperature,
 } from "../src/concierge-policy.js";
 import { admitted } from "../src/inbound-policy.js";
 import { runConciergeAgent } from "../src/concierge.js";
@@ -201,10 +202,17 @@ test("parseConciergeLimits validates bounds and bedrockResourceArns formats leas
   assert.throws(() => parseConciergeLimits({ maxTokensPerUserPerDay: 500_000, globalMaxTokensPerDay: 100_000 }));
   assert.throws(() => parseConciergeLimits({ maxOutputTokens: 5000 }));
 
+  assert.deepEqual(bedrockResourceArns("us.amazon.ergo-1.0", "us-east-1", "111111111111"), [
+    "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.ergo-1.0",
+    "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+  ]);
   assert.deepEqual(bedrockResourceArns("us.amazon.nova-2-lite-v1:0", "us-east-1", "111111111111"), [
     "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-2-lite-v1:0",
     "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0",
   ]);
+  assert.equal(supportsTemperature("us.amazon.ergo-1.0"), false);
+  assert.equal(supportsTemperature("global.amazon.ergo-1.0"), false);
+  assert.equal(supportsTemperature("us.amazon.nova-2-lite-v1:0"), true);
   assert.deepEqual(bedrockResourceArns("amazon.nova-lite-v1:0", "us-east-1", "111111111111"), [
     "arn:aws:bedrock:us-east-1::foundation-model/amazon.nova-lite-v1:0",
   ]);

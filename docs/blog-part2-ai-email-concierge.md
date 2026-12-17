@@ -1,20 +1,31 @@
-# Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Nova 2 Lite
+# Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0
 
-![Part 2: Zero-PII AI Email Concierge with Nova 2 Lite Cover](images/blog-cover-part2-1200x630.jpg)
+![Part 2: Zero-PII AI Email Concierge with Amazon Ergo 1.0 Cover](images/blog-cover-part2-1200x630.jpg)
 
 *Series: **AWS Zero-PII Alias Inbox** — **Part 2 of 2** (AI Email Concierge, Security Guardrails & Cost Optimization) · [← Read Part 1: Closed-Loop Architecture, Rotation & Web Portal](blog-part1-zero-pii-alias-inbox.md)*
 
-*Tags: `Amazon SES`, `Amazon Bedrock`, `Strands Agents`, `Amazon Nova 2`, `AWS Serverless`, `Security`*
+*Tags: `Amazon SES`, `Amazon Bedrock`, `Amazon Ergo`, `Amazon Nova 2`, `Strands Agents`, `AWS Serverless`, `Security`*
 
 In [Part 1](blog-part1-zero-pii-alias-inbox.md), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with 15-minute retention and lockout-free rotation.
 
 Then a natural UX question came up: **what if students never have to open a browser or sign into a web portal at all?** What if they could simply email a smart assistant from their existing school inbox—*"What is my login email?"* or *"What's my latest verification code?"*—while preserving our strictest rule: **never store the student's real email address**?
 
-Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we built an opt-in **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock (Amazon Nova 2 Lite)**.
+Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we built an opt-in **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock**, supporting both **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (`us.amazon.ergo-1.0`, our default) and **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) via a one-line `conciergeModelId` setting.
 
 Here is a real threaded reply from the live concierge in Outlook (with private domain and live aliases redacted):
 
 ![Live threaded reply from the Zero-PII AI Email Concierge in Outlook](images/ui-email-concierge-reply.png)
+
+---
+
+## Why Amazon Ergo 1.0 (with Amazon Nova 2 Lite also supported)
+
+**[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** is Amazon's open-weight frontier MoE model (1.1T total parameters, 55B active) running on **AWS Trainium3** at **400+ output tokens/second** on Amazon Bedrock. It fits a Zero-PII email concierge remarkably well:
+
+- **Native Zero Data Retention (ZDR) & Zero Operator Access (ZOA):** On Amazon Bedrock, prompts and outputs are never logged or used for training, aligning end-to-end with our Zero-PII architecture.
+- **Broad regional & account availability (including HK AWS accounts):** As an Amazon first-party model (like Amazon Nova), `us.amazon.ergo-1.0` and `global.amazon.ergo-1.0` work directly in `us-east-1` without third-party Marketplace geo-restrictions.
+- **Lean tool-calling efficiency & clean plain text:** In live multi-turn Strands tool tests calling `list_my_aliases` + `get_recent_messages`, `us.amazon.ergo-1.0` completed in `~4.1s` using **1,773 total tokens** (37% fewer tokens than Nova 2 Lite's 2,837 tokens on the same prompt) and followed plain-text formatting strictly without stray markdown.
+- **Model flexibility out of the box:** Because Amazon Ergo 1.0 does not accept the `temperature` parameter (returning a `ValidationException` if sent), our `BedrockModel` wrapper detects Ergo model IDs automatically (`supportsTemperature(modelId)`)—so switching between **`us.amazon.ergo-1.0`** (default, frontier reasoning) and **`us.amazon.nova-2-lite-v1:0`** (lowest-cost option) takes only a single config line.
 
 ---
 
@@ -34,14 +45,14 @@ Turning inbound email into an LLM trigger introduces real security risks: sender
 
 ### Stage 1 & 2: Preventing forged emails—even when school domains use `DMARC p=none`
 
-When we inspected real institutional DNS records (such as Microsoft 365 and Cisco IronPort enterprise gateways), we noticed a common reality: many universities publish valid **SPF** records but keep **DMARC at `p=none`** in monitoring mode, which causes Amazon SES to report `dmarcVerdict = GRAY`. Requiring `dmarcVerdict === "PASS"` would block legitimate students; skipping sender authentication would invite spoofing.
+Many universities and enterprises publish valid **SPF** records (Microsoft 365, Cisco IronPort) while keeping **DMARC at `p=none`** in monitoring mode, causing Amazon SES to report `dmarcVerdict = GRAY`. Requiring `dmarcVerdict === "PASS"` would reject legitimate students; skipping sender authentication would invite spoofing.
 
 Our dedicated, stateless **18 KB `ConciergeAdmission` Lambda** (with **zero IAM data permissions**, running synchronously in SES `RequestResponse` before S3 staging) requires **all five checks together**:
 1. **Transport & malware verdicts:** `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, and `virusVerdict === "PASS"`.
 2. **Single-header & domain check:** Rejects RFC 5322 duplicate `From:` header smuggling (`> 1` raw `From:` headers) and validates the single `From:` address against `schoolDomains`.
-3. **Strict envelope alignment (`Return-Path === From`):** Proves SPF authenticated the exact sending mailbox, not an attacker's own domain spoofing the `From:` header. Enterprise gateway BATV bounce tags (e.g. `prvs=<tag>=user@staff.example.edu`) are normalized strictly while preserving exact `local@domain` alignment.
+3. **Strict envelope alignment (`Return-Path === From`):** Proves SPF authenticated the exact sending mailbox, not an attacker's own domain spoofing `From:`. Enterprise gateway BATV bounce tags (e.g. `prvs=<tag>=user@staff.example.edu`) are normalized strictly while preserving exact `local@domain` alignment.
 4. **Loop & list-reflection guards:** Drops messages containing `Auto-Submitted` (other than `no`), `Precedence: bulk|junk|list|auto_reply`, `X-Auto-Response-Suppress`, `Resent-From`, `List-Id`, or `List-Unsubscribe`.
-5. **Reply strictly to the verified `From` address:** `Reply-To` is always ignored, and outbound replies include `Auto-Submitted: auto-replied`, `Precedence: auto_reply`, `X-Auto-Response-Suppress: All`, plus sanitized `In-Reply-To` and `References` threading headers.
+5. **Reply strictly to the verified `From` address:** `Reply-To` is ignored, and outbound replies set `Auto-Submitted: auto-replied`, `Precedence: auto_reply`, `X-Auto-Response-Suppress: All`, plus sanitized `In-Reply-To` and `References` threading headers.
 
 ### Stage 3: True Zero-PII execution (RAM-only identity)
 
@@ -60,15 +71,15 @@ Every authenticated request passes through atomic DynamoDB TTL counters (`RATE#C
 | **Cooldown** | `30s` between emails | Per `account.id` | Sends a `$0` non-LLM reminder (max 1 per 10 min) |
 | **Request caps** | `15` / hour, `50` / day | Per `account.id` | Sends a `$0` non-LLM reminder (max 1 per 10 min) |
 | **Fleet request cap** | `1,000` / day | Global | Sends a `$0` non-LLM busy notice (max 1 per 10 min) |
-| **Per-email LLM bounds** | `1,200` input chars, `384` output tokens/call, `3` tool turns | Per email | Truncation + `BedrockModel.maxTokens` + Strands `InvokeLimits` |
+| **Per-email LLM bounds** | `1,200` input chars, `1,024` output tokens/call (includes reasoning), `3` tool turns | Per email | Truncation + `BedrockModel.maxTokens` + Strands `InvokeLimits` |
 | **Per-user token budget** | `15,000` tokens / day | Per `account.id` | Skips Bedrock (`$0`) → replies with deterministic alias & OTP summary |
 | **Fleet token budget** | `300,000` tokens / day | Global | Skips Bedrock (`$0`) → replies with deterministic alias & OTP summary |
 
-Instead of silently dropping rate-limited students (which just makes them resend repeatedly), the concierge sends one clear, loop-safe non-LLM reminder every 10 minutes. And when a daily token budget is exhausted or Bedrock is busy, the deterministic fallback still delivers the student's aliases and urgent OTP codes at **$0 LLM cost**.
+Instead of silently dropping rate-limited students (which causes retries), the concierge sends one clear, loop-safe non-LLM reminder every 10 minutes. And when a daily token budget is exhausted or Bedrock is busy, the deterministic fallback still delivers the student's aliases and urgent OTP codes at **$0 LLM cost**.
 
-### Stage 5: Strands Agents + Amazon Nova 2 Lite + Prompt-Injection Defenses
+### Stage 5: Strands Agents + Amazon Ergo 1.0 + Prompt-Injection Defenses
 
-Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, `ConciergeProcessor` runs **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`, `stream: false`) with three strictly **read-only, server-bound tools**:
+Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, `ConciergeProcessor` runs **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, `stream: false`)—or **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`)—with three strictly **read-only, server-bound tools**:
 
 - `list_my_aliases`: Returns active per-system aliases and rotation deadlines for the closure-bound `account.id`.
 - `get_recent_messages`: Queries unexpired 15-minute messages for the closure-bound `account.id` (validating optional `system` filter and clamping `limit` 1–10), stripping non-allowlisted URLs from message bodies before they reach the model.
@@ -76,38 +87,37 @@ Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, `Concie
 
 Because `account.id` is bound in server closure—never exposed as a tool input—prompt injection cannot access another user's account. We layer two more defenses on top:
 1. **Untrusted-data delimiting & Output Phishing URL Guard:** User email text is wrapped in `<untrusted_user_email>` tags, and before SES sends any LLM reply, `sanitizeConciergeReply()` strips control and Unicode BiDi spoofing characters (`\u202A–\u202E`, `\u2066–\u2069`), caps reply length, and replaces any URL not matching the deployment portal `origin` or an exact pre-approved `msg.link` with `[link removed for security]`. Even under an adversarial prompt, the assistant cannot send phishing links from your domain.
-2. **Least-privilege Bedrock IAM:** `ConciergeProcessor` is completely isolated from `MailProcessor` and granted only `bedrock:InvokeModel` on the exact cross-region inference profile ARN (`arn:aws:bedrock:us-east-1:<account>:inference-profile/us.amazon.nova-2-lite-v1:0`) and underlying foundation model ARN (`arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0`)—never `bedrock:*`.
+2. **Least-privilege Bedrock IAM:** `ConciergeProcessor` is completely isolated from `MailProcessor` and granted only `bedrock:InvokeModel` on the exact cross-region inference profile ARN (`arn:aws:bedrock:us-east-1:<account>:inference-profile/us.amazon.ergo-1.0`) and underlying foundation model ARN (`arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0`)—never `bedrock:*`.
 
 ---
 
 ## Deploying `concierge-only` vs `both` (Zero-Free-Tier Cost Breakdown)
 
-Using the `deploymentMode` parameter (`"concierge-only"`, `"web-only"`, or `"both"`, or CLI override `-c mode=...` / `--mode ...`), organizations that don't need the web portal can skip CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, and Secrets Manager completely (`webDomain` isn't even required in `concierge-only` mode!):
+Using `deploymentMode` (`"concierge-only"`, `"web-only"`, or `"both"`, or CLI override `-c mode=...` / `--mode ...`), organizations that don't need the web portal can skip CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, and Secrets Manager completely (`webDomain` isn't even required in `concierge-only` mode!):
 
 ```sh
-# Quick setup in concierge-only mode (~$1.80/month fixed baseline, zero Free Tier)
+# Quick setup in concierge-only mode ($1.80/month fixed baseline, zero Free Tier)
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
 
 # Or deploy an existing config in concierge-only or both mode via CDK context
 npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-only
 ```
 
-**Requirements for concierge modes:**
-- Region `us-east-1` with a public Route 53 hosted zone and **Amazon SES production sending access**.
-- **Amazon Bedrock** serverless access to `us.amazon.nova-2-lite-v1:0` (works out of the box without Marketplace subscriptions).
-- Institutional `schoolDomains` with valid **SPF** records (`DMARC p=none` / `GRAY` supported).
+Switch models anytime via `conciergeModelId` in `mailbox.config.json`:
+- `"conciergeModelId": "us.amazon.ergo-1.0"` *(default — Amazon Ergo 1.0, `$1.00/1M` input, `$3.00/1M` output)*
+- `"conciergeModelId": "us.amazon.nova-2-lite-v1:0"` *(budget option — Amazon Nova 2 Lite, `$0.33/1M` input, `$2.75/1M` output)*
 
-**Monthly cost comparison assuming ZERO AWS Free Tier** (`us-east-1` list prices, 500 concierge exchanges/month averaging ~2,500 input + ~300 output tokens on Nova 2 Lite = `$0.33/1M` input + `$2.75/1M` output = `$0.82/mo`):
+**Monthly cost comparison assuming ZERO AWS Free Tier** (`us-east-1` list prices, 500 concierge exchanges/month; measured `~1,773` tokens/exchange on Ergo 1.0 ≈ `0.725M` in `$0.73` + `0.16M` out `$0.48` = **`$1.21/mo`**, vs **`$0.82/mo`** on Nova 2 Lite):
 
-| AWS Service (Zero Free Tier) | `concierge-only` | `both` (Web + Concierge) |
+| AWS Service (Zero Free Tier) | `concierge-only` (Ergo 1.0) | `both` (Web + Ergo 1.0) |
 | :--- | ---: | ---: |
 | **AWS WAF + Secrets Manager + CloudFront** | **$0.00** | $7.60–$8.30 |
 | **AWS KMS (`$1.00`) + Route 53 (`$0.50`) + 3 CW Alarms (`$0.30`)** | $1.80 | $1.80 |
 | **Amazon SES** (inbound + 256 KB chunks + outbound) | $0.39 | $0.44 |
-| **Amazon Bedrock** (Nova 2 Lite, 500 replies; `$0` when idle) | $0.82 | $0.82 |
+| **Amazon Bedrock** (`us.amazon.ergo-1.0`, 500 replies; `$0.82` on Nova 2 Lite; `$0` idle) | $1.21 | $1.21 |
 | **Lambda, DynamoDB, S3, HTTP API, KMS API, DNS, CW Logs** | $0.16 | $0.28 |
 | **Fixed baseline (at zero traffic)** | **$1.80 / mo** | **$9.20–$9.50 / mo** |
-| **Estimated pilot total (Zero Free Tier)** | **~$3.17 / mo** | **~$10.94–$11.64 / mo** |
+| **Estimated pilot total (Zero Free Tier)** | **~$3.56 / mo** | **~$11.33–$12.03 / mo** |
 
 ---
 
@@ -115,5 +125,6 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-on
 
 - **Source Code (Open Source):** [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
 - **Part 1 of this series:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](blog-part1-zero-pii-alias-inbox.md)
+- **Amazon Ergo 1.0 on AWS:** [aws.amazon.com/products/ergo](https://aws.amazon.com/products/ergo/)
 - **Inspiration (AWS Messaging & Targeting Blog):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)
 - **Strands Agents TypeScript SDK:** [strandsagents.com](https://strandsagents.com/)

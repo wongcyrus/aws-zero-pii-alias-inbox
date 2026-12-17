@@ -2,7 +2,7 @@
 
 ![Part 1: Closed-Loop Zero-PII Alias Inbox on Amazon SES Cover](images/blog-cover-part1-1200x630.jpg)
 
-*Series: **AWS Zero-PII Alias Inbox** — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Zero-PII AI Email Concierge with Strands Agents & Amazon Nova 2 Lite →](blog-part2-ai-email-concierge.md)*
+*Series: **AWS Zero-PII Alias Inbox** — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Zero-PII AI Email Concierge with Strands Agents & Amazon Ergo 1.0 →](blog-part2-ai-email-concierge.md)*
 
 *Tags: `Amazon SES`, `AWS Serverless`, `Security`, `Identity & Compliance`, `AWS CDK`*
 
@@ -126,13 +126,13 @@ AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
 ```
 
-Assuming **ZERO AWS Free Tier** (standard `us-east-1` list prices including CloudWatch Alarms & Logs; pilot of 100k web req, 1,000 verification emails, and 500 AI concierge replies/month):
+Assuming **ZERO AWS Free Tier** (standard `us-east-1` list prices including CloudWatch Alarms & Logs; pilot of 100k web req, 1,000 verification emails, and 500 AI concierge replies/month on **Amazon Ergo 1.0**, or ~$0.40/mo less with **Amazon Nova 2 Lite**):
 
-| Mode | Fixed Baseline (0 traffic) | Pilot Total (No Free Tier) |
+| Mode | Fixed Baseline (0 traffic) | Pilot Total (Zero Free Tier, Ergo 1.0) |
 | :--- | ---: | ---: |
-| **`concierge-only`** (no WAF/CloudFront/Secrets Manager) | **$1.80 / mo** | **~$3.17 / mo** |
+| **`concierge-only`** (no WAF/CloudFront/Secrets Manager) | **$1.80 / mo** | **~$3.56 / mo** (`~$3.17` on Nova 2 Lite) |
 | **`web-only`** (Web Portal + WAF, no Bedrock) | **$9.10–$9.40 / mo** | **~$9.83–$10.53 / mo** |
-| **`both`** (Web Portal + WAF + AI Concierge) | **$9.20–$9.50 / mo** | **~$10.94–$11.64 / mo** |
+| **`both`** (Web Portal + WAF + AI Concierge) | **$9.20–$9.50 / mo** | **~$11.33–$12.03 / mo** (`~$10.94–$11.64` on Nova 2 Lite) |
 
 *(Full unit breakdown in [docs/costs.md](costs.md).)*
 
@@ -140,4 +140,4 @@ Assuming **ZERO AWS Free Tier** (standard `us-east-1` list prices including Clou
 
 ## Next: Part 2 — Zero-login AI Email Concierge
 
-What if students never have to open a browser or sign into the portal at all? In **[Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Nova 2 Lite](blog-part2-ai-email-concierge.md)**, we adapt the official AWS SES + Strands Agents conversational-email pattern for zero-PII authentication—covering spoofing prevention under `DMARC p=none`, prompt-injection defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.
+What if students never have to open a browser or sign into the portal at all? In **[Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0](blog-part2-ai-email-concierge.md)**, we adapt the official AWS SES + Strands Agents conversational-email pattern for zero-PII authentication—supporting both **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) and **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`), covering spoofing prevention under `DMARC p=none`, prompt-injection defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.

@@ -175,6 +175,20 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
   assert.equal(bedrockStmts.length, 1);
   assert.deepEqual(bedrockStmts[0].Action, "bedrock:InvokeModel");
   assert.deepEqual(bedrockStmts[0].Resource, [
+    "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.ergo-1.0",
+    "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+  ]);
+
+  // Also supports overriding conciergeModelId to Amazon Nova 2 Lite
+  const novaTemplate = Template.fromStack(new MailboxStack(new App(), "ConciergeNovaMailbox", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeModelId: "us.amazon.nova-2-lite-v1:0" }),
+  }));
+  const novaPolicy = Object.entries(novaTemplate.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
+  const novaBedrock = (novaPolicy?.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>)
+    .find((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes("bedrock:InvokeModel"));
+  assert.deepEqual(novaBedrock?.Resource, [
     "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-2-lite-v1:0",
     "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0",
   ]);

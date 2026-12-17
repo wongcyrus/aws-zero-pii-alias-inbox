@@ -2,7 +2,7 @@
 
 ![AWS Zero-PII Alias Inbox logo](web/logo.svg)
 
-A receive-only, passkey-protected inbox built on Amazon Simple Email Service (Amazon SES) with admin-managed per-system aliases, two-phase alias rotation, encrypted offline disaster recovery, and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents SDK** and **Amazon Bedrock (Amazon Nova 2 Lite)**. Use a distinct random alias with each outside service instead of giving them your usual email address. The inbox displays approved verification emails for up to 15 minutes; aliases are centrally managed and rotated without breaking passkeys.
+A receive-only, passkey-protected inbox built on Amazon Simple Email Service (Amazon SES) with admin-managed per-system aliases, two-phase alias rotation, encrypted offline disaster recovery, and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents SDK** and **Amazon Bedrock (Amazon Ergo 1.0 default, or Amazon Nova 2 Lite)**. Use a distinct random alias with each outside service instead of giving them your usual email address. The inbox displays approved verification emails for up to 15 minutes; aliases are centrally managed and rotated without breaking passkeys.
 
 Amazon SES receives mail sent to an alias and sends invitations, sign-in codes, rotation notices, and alias copies to approved addresses. When `emailConcierge: true` is enabled, users can also email the deployment's assistant address (default `helper@<mailDomain>`) directly from their school inbox to retrieve their aliases or recent verification codes without logging into the web portal—while never storing their real email address.
 
@@ -14,7 +14,7 @@ Enrollment is administrator-managed: administrators import approved email addres
 
 **Looking for the AWS Builder Center blog series?**
 - [Part 1: Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](docs/blog-part1-zero-pii-alias-inbox.md)
-- [Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Nova 2 Lite](docs/blog-part2-ai-email-concierge.md) (inspired by [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/))
+- [Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0](docs/blog-part2-ai-email-concierge.md) (inspired by [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/))
 - [Full combined single-page article](docs/aws-tech-blog.md)
 
 **Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, Bedrock concierge estimates, and the WAF pricing change.
@@ -51,7 +51,7 @@ Choose which user interface(s) to deploy using `deploymentMode` in `mailbox.conf
 **Prerequisites:**
 - Deploy in `us-east-1` with an existing public Route 53 hosted zone delegated for `zoneName`.
 - Amazon SES production sending access in `us-east-1` (sandbox restricts outbound replies/invitations to verified addresses).
-- For `concierge-only` or `both`: Amazon Bedrock access to `conciergeModelId` (default `us.amazon.nova-2-lite-v1:0`) in `us-east-1` and `schoolDomains` with valid SPF records (`DMARC p=none` / `GRAY` is supported).
+- For `concierge-only` or `both`: Amazon Bedrock access to `conciergeModelId` (default `us.amazon.ergo-1.0`; also supports `us.amazon.nova-2-lite-v1:0`) in `us-east-1` and `schoolDomains` with valid SPF records (`DMARC p=none` / `GRAY` is supported).
 
 ### Quick setup: provide only your domain
 
@@ -102,14 +102,14 @@ When a message contains a supported code or link, the inbox displays its origina
 
 ### Optional Zero-PII AI Email Concierge
 
-Set `"emailConcierge": true` in your private `mailbox.config.json` and redeploy to enable a zero-login conversational email assistant built with **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock (Amazon Nova 2 Lite, `us.amazon.nova-2-lite-v1:0`)**.
+Set `"emailConcierge": true` in your private `mailbox.config.json` and redeploy to enable a zero-login conversational email assistant built with **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock** (default **`us.amazon.ergo-1.0`**, Amazon Ergo 1.0; also supports **`us.amazon.nova-2-lite-v1:0`**, Amazon Nova 2 Lite).
 
 - **Dynamic pre-login UI:** When enabled, `GET /api/config` exposes the deployment's `conciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, default `helper@<mailDomain>`) and the sign-in page automatically renders a **Prefer not to sign in? Use Email Assistant** card with Copy and Compose buttons—no hardcoded domains in `web/`.
 - **Anti-spoofing & loop protection:** A lightweight 18 KB `ConciergeAdmission` Lambda requires `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, `virusVerdict === "PASS"`, exact `schoolDomains` match, strict `Return-Path === From` envelope alignment (with enterprise BATV normalization), and rejects `Auto-Submitted` / `Precedence` loop headers—working cleanly even when institutional domains publish `DMARC p=none` (`dmarcVerdict: GRAY`). Replies go strictly to the verified `From` address (`Reply-To` is ignored).
 - **Zero-PII & prompt-injection isolation:** The sender's school email exists only in Lambda RAM to compute `WL#v1#HMAC_KMS(fromEmail)` → opaque `account.id`, is scrubbed from subject/body before calling Strands, and staged raw MIME in S3 is deleted in `finally`. Server-bound read-only Zod tools (`list_my_aliases`, `get_recent_messages`, `get_service_help`) bind `account.id` in closure and never accept user identifiers from the model. Allowlisted `pending` accounts auto-activate on their first authenticated email.
 - **Rate & token limits (with `$0` non-LLM fallbacks):** Tunable via `conciergeLimits` in `mailbox.config.json`:
   - Per-user & global request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) — sends a helpful `$0` non-LLM rate-limit reminder (capped at 1 per 10 minutes per user) with the web portal link; unknown/disabled senders are silently dropped.
-  - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 384`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
+  - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 1024`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
 
 ### Optional browser notifications
 

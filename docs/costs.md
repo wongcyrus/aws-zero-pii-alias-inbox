@@ -26,7 +26,7 @@ Most of the fixed baseline cost comes from protecting the public **Web UI** (`AW
 Assumptions for a realistic class/team pilot (every request billed at full list price):
 - **Web traffic** (`web-only` & `both`): `100,000` CloudFront/WAF requests (`~0.5 GB` egress), `50,000` HTTP API calls, `1,000` CAPTCHA attempts.
 - **Verification email traffic** (all modes): `1,000` inbound verification emails (`1,000` 256 KB mail chunks) + `1,000` outbound invitation/OTP/notice emails.
-- **AI Email Concierge traffic** (`concierge-only` & `both`): `500` inbound student questions + `500` threaded replies on **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`, ~2,500 input tokens + ~300 output tokens per exchange = `1.25M` input tokens at `$0.33/1M` + `0.15M` output tokens at `$2.75/1M`).
+- **AI Email Concierge traffic** (`concierge-only` & `both`): `500` inbound student questions + `500` threaded replies on **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, measured ~1,450 input + ~320 output tokens per exchange = `0.725M` input at `$1.00/1M` + `0.16M` output at `$3.00/1M` = `$1.21/mo`), or **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`, ~2,500 input + ~300 output = `1.25M` input at `$0.33/1M` + `0.15M` output at `$2.75/1M` = `$0.82/mo`).
 - **Backend & logging** (all modes, no Free Tier): DynamoDB On-Demand (`$0.625/1M` writes, `$0.125/1M` reads), Lambda (`$0.20/1M` req + `$0.00001667/GB-s`), S3 API calls, KMS API calls (`$0.03/10k`), Route 53 queries (`$0.40/1M`), and CloudWatch Logs ingestion (`$0.50/GB`, `~100 MB/mo`).
 
 | Component (Zero Free Tier) | `concierge-only` | `web-only` | `both` |
@@ -35,9 +35,10 @@ Assumptions for a realistic class/team pilot (every request billed at full list 
 | **AWS WAF usage** (`$0.60/1M` requests; +`$0.40/1k` CAPTCHA through Jan 2027) | $0.00 | $0.06–$0.46 | $0.06–$0.46 |
 | **Amazon CloudFront** (`100k` HTTPS req `$0.10` + `0.5 GB` egress `$0.04`) | $0.00 | $0.14 | $0.14 |
 | **Amazon SES** (`$0.10/1k` inbound + `$0.09/1k` chunks + `$0.10/1k` outbound) | $0.39 | $0.29 | $0.44 |
-| **Amazon Bedrock** (Nova 2 Lite: `1.25M` in `$0.41` + `0.15M` out `$0.41`; `$0` when idle) | $0.82 | $0.00 | $0.82 |
+| **Amazon Bedrock** (`us.amazon.ergo-1.0`: `$1.21`; or `us.amazon.nova-2-lite-v1:0`: `$0.82`; `$0` when idle) | $1.21 | $0.00 | $1.21 |
 | **HTTP API, DynamoDB, Lambda, S3, KMS API, DNS queries, CW Logs** | $0.16 | $0.24 | $0.28 |
-| **Estimated monthly total (Zero Free Tier)** | **~$3.17 / mo** | **~$9.83–$10.53 / mo** | **~$10.94–$11.64 / mo** |
+| **Estimated monthly total (Zero Free Tier, Ergo 1.0)** | **~$3.56 / mo** | **~$9.83–$10.53 / mo** | **~$11.33–$12.03 / mo** |
+| **Estimated monthly total (Zero Free Tier, Nova 2 Lite)** | **~$3.17 / mo** | **~$9.83–$10.53 / mo** | **~$10.94–$11.64 / mo** |
 
 *(Add `$0.40/month` for `WebPushVapidSeed` in Secrets Manager if `webPush: true` is enabled in `web-only` or `both` mode.)*
 
