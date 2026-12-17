@@ -1,6 +1,6 @@
 # Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Nova 2 Lite
 
-![Zero-PII Anonymous Email Auth & AI Concierge Cover](images/blog-cover-1200x630.jpg)
+![Part 2: Zero-PII AI Email Concierge with Nova 2 Lite Cover](images/blog-cover-part2-1200x630.jpg)
 
 *Series: **AWS Zero-PII Alias Inbox** — **Part 2 of 2** (AI Email Concierge, Security Guardrails & Cost Optimization) · [← Read Part 1: Closed-Loop Architecture, Rotation & Web Portal](blog-part1-zero-pii-alias-inbox.md)*
 

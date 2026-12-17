@@ -1,6 +1,6 @@
 # Part 1: Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless
 
-![Zero-PII Anonymous Email Auth & AI Concierge Cover](images/blog-cover-1200x630.jpg)
+![Part 1: Closed-Loop Zero-PII Alias Inbox on Amazon SES Cover](images/blog-cover-part1-1200x630.jpg)
 
 *Series: **AWS Zero-PII Alias Inbox** — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Zero-PII AI Email Concierge with Strands Agents & Amazon Nova 2 Lite →](blog-part2-ai-email-concierge.md)*
 
