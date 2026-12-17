@@ -5,8 +5,8 @@ import {
 } from "@simplewebauthn/server";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
 import type { APIGatewayProxyEventV2, APIGatewayProxyStructuredResultV2 } from "aws-lambda";
-import { emailKey, matchingSchoolEmail, schoolEmail } from "./allowlist.js";
-import { conflict, db, ephemeral, get, messages, state, transact } from "./db.js";
+import { configuredSystems, emailKey, matchingSchoolEmail, schoolEmail, systemLabel } from "./allowlist.js";
+import { accountAliases, conflict, db, ephemeral, get, messages, state, transact } from "./db.js";
 import type { Account } from "./db.js";
 import { digest, now, opaque, validToken } from "./policy.js";
 import { emailRecovery, sendAliasCopy, sendEmailRecovery } from "./verification.js";
@@ -23,6 +23,7 @@ const otpSessionSeconds = 60 * 60;
 const ceremonySeconds = 5 * 60;
 const emailCheckLimit = 10;
 const webPush = Boolean(process.env.PUSH_TABLE);
+const conciergeAddress = process.env.CONCIERGE_ADDRESS?.trim() || undefined;
 
 type Purpose = "enroll" | "email-recovery" | "code-recovery" | "add";
 type Verification = { id: string; epoch: number; purpose: "enroll" | "email-recovery"; expiresAt: number; teacherInvitation?: true };
@@ -46,8 +47,10 @@ function json(body: unknown, statusCode = 200, cookies?: string[]): APIGatewayPr
     headers: {
       "content-type": "application/json",
       "cache-control": "no-store",
+      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
       "referrer-policy": "no-referrer",
       "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
     },
     body: JSON.stringify(body),
     ...(cookies ? { cookies } : {}),
@@ -349,23 +352,55 @@ async function finishLogin(input: Record<string, unknown>) {
   return json({ alias: account.alias }, 200, [cookie(fresh.token, sessionSeconds)]);
 }
 
+function visibleAliases(account: Account) {
+  const time = now();
+  const map = accountAliases(account);
+  const configured = configuredSystems().map((s) => s.id);
+  const ordered = [...configured, ...Object.keys(map).filter((id) => !configured.includes(id))];
+  return ordered.flatMap((id) => {
+    const item = map[id];
+    if (!item || item.status !== "active") return [];
+    const previous = item.previous && item.previous.expiresAt > time ? item.previous : undefined;
+    return [{
+      system: id,
+      label: systemLabel(id),
+      address: item.address,
+      ...(previous ? { previous } : {}),
+    }];
+  });
+}
+
+function ownsAlias(account: Account, candidate: unknown): boolean {
+  if (typeof candidate !== "string") return false;
+  if (candidate === account.alias) return true;
+  const map = accountAliases(account);
+  return Object.values(map).some((item) => item.address === candidate || item.previous?.address === candidate);
+}
+
 async function inbox(event: APIGatewayProxyEventV2) {
   const { account, current } = await session(event);
   const { Items } = await db.send(new QueryCommand({
     TableName: messages, KeyConditionExpression: "pk = :id AND sk > :old",
     FilterExpression: "expiresAt > :now",
     ExpressionAttributeValues: { ":id": account.id, ":old": `${now() - 900}#\uffff`, ":now": now() },
-    ProjectionExpression: "sk, #label, #code, link, expiresAt, #subject, #body, bodyTruncated",
-    ExpressionAttributeNames: { "#label": "label", "#code": "code", "#subject": "subject", "#body": "body" },
+    ProjectionExpression: "sk, #label, #system, recipient, retiring, #code, link, expiresAt, #subject, #body, bodyTruncated",
+    ExpressionAttributeNames: { "#label": "label", "#system": "system", "#code": "code", "#subject": "subject", "#body": "body" },
     ScanIndexForward: false, Limit: 30, ConsistentRead: true,
   }));
-  return { alias: account.alias, messages: Items ?? [], canAddPasskey: mayAddPasskey(current, account), hasPasskey: !account.otpOnly };
+  const aliases = visibleAliases(account);
+  return {
+    alias: aliases[0]?.address ?? account.alias,
+    aliases,
+    messages: Items ?? [],
+    canAddPasskey: mayAddPasskey(current, account),
+    hasPasskey: !account.otpOnly,
+  };
 }
 
 async function managePush(path: string, input: Record<string, unknown>, event: APIGatewayProxyEventV2) {
   if (!webPush) throw new RequestError(404, "Notifications are not available");
   const { account } = await session(event);
-  if (input.alias !== account.alias) throw new RequestError(409, "The signed-in inbox changed; reopen notification settings");
+  if (!ownsAlias(account, input.alias)) throw new RequestError(409, "The signed-in inbox changed; reopen notification settings");
   const endpoint = input.endpoint === undefined ? undefined : pushEndpoint(input.endpoint);
   if (input.endpoint !== undefined && !endpoint) throw new RequestError(400, "Invalid or unsupported browser notification subscription");
   if (path === "/api/push/save") {
@@ -394,7 +429,13 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
     const method = event.requestContext.http.method;
     if (method === "GET" && event.rawPath === "/api/inbox") return json(await inbox(event));
     if (method === "GET" && event.rawPath === "/api/config") {
-      return json({ emailRecovery, schoolEmailOtp, captchaProtection: captchaProtected, ...(webPush ? { webPush } : {}) });
+      return json({
+        emailRecovery,
+        schoolEmailOtp,
+        captchaProtection: captchaProtected,
+        ...(webPush ? { webPush } : {}),
+        ...(conciergeAddress ? { conciergeAddress } : {}),
+      });
     }
     if (method !== "POST" || event.headers.origin !== origin || event.isBase64Encoded ||
         !/^application\/json(?:$|;)/i.test(event.headers["content-type"] ?? "") ||

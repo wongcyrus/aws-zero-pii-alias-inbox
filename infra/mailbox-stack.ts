@@ -12,17 +12,37 @@ import {
 } from "aws-cdk-lib";
 import type { StackProps } from "aws-cdk-lib";
 import type { Construct } from "constructs";
-import { isDnsName, parseSenders } from "../src/policy.js";
-import type { Sender } from "../src/policy.js";
+import { isDnsName, parseSenders, parseSystems } from "../src/policy.js";
+import type { Sender, System } from "../src/policy.js";
+import {
+  bedrockResourceArns,
+  defaultConciergeLocalPart,
+  defaultConciergeModelId,
+  isBedrockModelId,
+  isConciergeLocalPart,
+  parseConciergeLimits,
+  type ConciergeLimits,
+} from "../src/concierge-policy.js";
 import { edgeOriginHeader } from "../src/edge-origin.js";
 import { captchaPagePath, mailboxWebAcl } from "./web-protection.js";
+
+export type DeploymentMode = "both" | "web-only" | "concierge-only";
+
+const validDeploymentModes = new Set<DeploymentMode>(["both", "web-only", "concierge-only"]);
+
+export function isDeploymentMode(value: unknown): value is DeploymentMode {
+  return typeof value === "string" && validDeploymentModes.has(value as DeploymentMode);
+}
 
 export type MailboxConfig = {
   zoneId: string;
   zoneName: string;
-  webDomain: string;
+  deploymentMode: DeploymentMode;
+  webPortal: boolean;
+  webDomain?: string;
   mailDomain: string;
   schoolDomains: string[];
+  systems: System[];
   senders: Sender[];
   activeReceiptRuleSet?: string;
   afterReceiptRule?: string;
@@ -31,15 +51,45 @@ export type MailboxConfig = {
   captchaProtection: boolean;
   manageSenderDmarc: boolean;
   webPush: boolean;
+  emailConcierge: boolean;
+  conciergeLocalPart: string;
+  conciergeModelId: string;
+  conciergeLimits: ConciergeLimits;
 };
 
-export function parseConfig(value: unknown): MailboxConfig {
+export function parseConfig(value: unknown, modeOverride?: unknown): MailboxConfig {
   if (!value || typeof value !== "object") throw new Error("Expected mailbox configuration object");
   const c = value as Partial<MailboxConfig>;
+  if (modeOverride !== undefined && !isDeploymentMode(modeOverride)) {
+    throw new Error("Invalid deployment mode; expected 'both', 'web-only', or 'concierge-only'");
+  }
+  if (c.deploymentMode !== undefined && !isDeploymentMode(c.deploymentMode)) {
+    throw new Error("Invalid deploymentMode; expected 'both', 'web-only', or 'concierge-only'");
+  }
+  if (c.emailConcierge !== undefined && typeof c.emailConcierge !== "boolean") {
+    throw new Error("Invalid emailConcierge setting");
+  }
+  if (modeOverride === undefined && c.deploymentMode !== undefined && c.emailConcierge !== undefined) {
+    if (c.deploymentMode === "web-only" && c.emailConcierge) {
+      throw new Error("deploymentMode 'web-only' cannot be combined with emailConcierge: true");
+    }
+    if ((c.deploymentMode === "concierge-only" || c.deploymentMode === "both") && !c.emailConcierge) {
+      throw new Error(`deploymentMode '${c.deploymentMode}' requires emailConcierge to be enabled`);
+    }
+  }
+  const deploymentMode: DeploymentMode = modeOverride
+    ?? c.deploymentMode
+    ?? ((c.emailConcierge ?? false) ? "both" : "web-only");
+  const webPortal = deploymentMode !== "concierge-only";
+  const emailConcierge = deploymentMode !== "web-only";
+
+  const validWebDomain = webPortal
+    ? (isDnsName(c.webDomain) && typeof c.zoneName === "string" && c.webDomain.endsWith(`.${c.zoneName}`) && c.webDomain !== c.mailDomain)
+    : (c.webDomain === undefined || (isDnsName(c.webDomain) && typeof c.zoneName === "string" && c.webDomain.endsWith(`.${c.zoneName}`) && c.webDomain !== c.mailDomain));
+
   if (typeof c.zoneId !== "string" || !/^Z[A-Z0-9]+$/.test(c.zoneId) ||
-      !isDnsName(c.zoneName) || !isDnsName(c.webDomain) || !isDnsName(c.mailDomain) ||
-      !c.webDomain.endsWith(`.${c.zoneName}`) || !c.mailDomain.endsWith(`.${c.zoneName}`) ||
-      c.webDomain === c.mailDomain ||
+      !isDnsName(c.zoneName) || !validWebDomain || !isDnsName(c.mailDomain) ||
+      !c.mailDomain.endsWith(`.${c.zoneName}`) ||
       !Array.isArray(c.schoolDomains) || c.schoolDomains.length === 0 || !c.schoolDomains.every(isDnsName) ||
       c.schoolDomains.includes(c.mailDomain) ||
       [c.activeReceiptRuleSet, c.afterReceiptRule].some((name) => name !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(name)) ||
@@ -48,20 +98,36 @@ export function parseConfig(value: unknown): MailboxConfig {
       (c.schoolEmailOtp !== undefined && typeof c.schoolEmailOtp !== "boolean") ||
       (c.captchaProtection !== undefined && typeof c.captchaProtection !== "boolean") ||
       (c.webPush !== undefined && typeof c.webPush !== "boolean") ||
-      (c.manageSenderDmarc !== undefined && typeof c.manageSenderDmarc !== "boolean")) {
+      (c.manageSenderDmarc !== undefined && typeof c.manageSenderDmarc !== "boolean") ||
+      (c.conciergeLocalPart !== undefined && !isConciergeLocalPart(c.conciergeLocalPart)) ||
+      (c.conciergeModelId !== undefined && !isBedrockModelId(c.conciergeModelId))) {
     throw new Error("Invalid mailbox domains, hosted zone, SES rule set or feature setting");
   }
-  return { ...c, senders: parseSenders(c.senders), schoolEmailRecovery: c.schoolEmailRecovery ?? false,
-    schoolEmailOtp: c.schoolEmailOtp ?? false, captchaProtection: c.captchaProtection ?? false,
-    manageSenderDmarc: c.manageSenderDmarc ?? false, webPush: c.webPush ?? false } as MailboxConfig;
+  const senders = parseSenders(c.senders);
+  const systems = parseSystems(c.systems, senders);
+  const conciergeLimits = parseConciergeLimits(c.conciergeLimits);
+  return {
+    ...c, senders, systems,
+    deploymentMode,
+    webPortal,
+    schoolEmailRecovery: webPortal ? (c.schoolEmailRecovery ?? false) : false,
+    schoolEmailOtp: webPortal ? (c.schoolEmailOtp ?? false) : false,
+    captchaProtection: webPortal ? (c.captchaProtection ?? false) : false,
+    manageSenderDmarc: c.manageSenderDmarc ?? false,
+    webPush: webPortal ? (c.webPush ?? false) : false,
+    emailConcierge,
+    conciergeLocalPart: c.conciergeLocalPart ?? defaultConciergeLocalPart,
+    conciergeModelId: c.conciergeModelId ?? defaultConciergeModelId,
+    conciergeLimits,
+  } as MailboxConfig;
 }
 
 export class MailboxStack extends Stack {
   constructor(scope: Construct, id: string, props: StackProps & { config: MailboxConfig; stageEdgeOrigin?: boolean }) {
     super(scope, id, props);
     const c = props.config;
-    const origin = `https://${c.webDomain}`;
-    const edgeProofSecret = c.captchaProtection ? new secrets.Secret(this, "StudentEdgeProof", {
+    const origin = c.webPortal && c.webDomain ? `https://${c.webDomain}` : "";
+    const edgeProofSecret = c.webPortal && c.captchaProtection ? new secrets.Secret(this, "StudentEdgeProof", {
       generateSecretString: { passwordLength: 48, excludePunctuation: true },
     }) : undefined;
     const edgeProofHeader = edgeProofSecret?.secretValue.unsafeUnwrap();
@@ -150,21 +216,28 @@ export class MailboxStack extends Stack {
       }));
     }
 
-    const run = (name: string, asset: string, handler: string, environment: Record<string, string>, timeout = 15) =>
+    const run = (name: string, asset: string, handler: string, environment: Record<string, string>, timeout = 15, memorySize = 256) =>
       new lambda.Function(this, name, {
         runtime: lambda.Runtime.NODEJS_22_X,
         handler: `index.${handler}`,
         code: lambda.Code.fromAsset(`dist/${asset}`),
         environment,
         timeout: Duration.seconds(timeout),
-        memorySize: 256,
+        memorySize,
         logGroup: new logs.LogGroup(this, `${name}Logs`, { retention: logs.RetentionDays.ONE_WEEK }),
       });
     const allowlistEnv = {
       STATE_TABLE: durable.tableName, MAC_KEY: mac.keyArn,
       MAIL_DOMAIN: c.mailDomain, SCHOOL_DOMAINS: JSON.stringify(c.schoolDomains),
+      SYSTEMS: JSON.stringify(c.systems),
     };
-    const verificationEnv = { EPHEMERAL_TABLE: ephemeral.tableName, ORIGIN: origin, VERIFICATION_SENDER: verificationSender };
+    const conciergeAddress = c.emailConcierge ? `${c.conciergeLocalPart}@${c.mailDomain}` : undefined;
+    const verificationEnv = {
+      EPHEMERAL_TABLE: ephemeral.tableName,
+      ORIGIN: origin,
+      VERIFICATION_SENDER: verificationSender,
+      ...(conciergeAddress ? { CONCIERGE_ADDRESS: conciergeAddress } : {}),
+    };
     const admin = run("AdminImport", "admin", "handler", { ...allowlistEnv, ...verificationEnv }, 29);
     grantKeys(admin, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
     grantKeys(admin, durable, ["PutItem", "UpdateItem"], ["WL#*", "ACCOUNT#*", "ALIAS#*"]);
@@ -173,37 +246,41 @@ export class MailboxStack extends Stack {
     const exporter = run("AllowlistExport", "export-allowlist", "handler", allowlistEnv, 29);
     grantKeys(exporter, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
     mac.grant(exporter, "kms:GenerateMac");
-    const student = run("StudentApi", "student", "handler", {
-      ...allowlistEnv, ...verificationEnv, MESSAGES_TABLE: messages.tableName, RP_ID: c.webDomain,
-      ...pushEnv,
-      SCHOOL_EMAIL_RECOVERY: String(c.schoolEmailRecovery),
-      SCHOOL_EMAIL_OTP: String(c.schoolEmailOtp),
-      ...(edgeProofSecret && !props.stageEdgeOrigin ? { EDGE_ORIGIN_PROOF_SECRET: edgeProofSecret.secretArn } : {}),
-    });
-    if (edgeProofSecret && !props.stageEdgeOrigin) edgeProofSecret.grantRead(student);
-    grantKeys(student, durable, ["GetItem"], ["WL#*", "ACCOUNT#*", "CRED#*", "REC#*"]);
-    grantKeys(student, durable, ["PutItem", "DeleteItem"], ["CRED#*", "REC#*"]);
-    grantKeys(student, durable, ["UpdateItem", "ConditionCheckItem"], ["ACCOUNT#*", "CRED#*"]);
-    if (subscriptions && vapid && pushQueue && pushEnv) {
-      grantKeys(student, subscriptions, ["GetItem"], ["DEVICES#*"]);
-      grantKeys(student, subscriptions, ["PutItem"], ["DEVICES#*", "ENDPOINT#*"]);
-      grantKeys(student, subscriptions, ["DeleteItem"], ["ENDPOINT#*"]);
-      grantKeys(student, subscriptions, ["UpdateItem"], ["REGISTRATION#*"]);
-      vapid.grantRead(student);
-      const notifier = run("PushNotifier", "push-worker", "handler", { ...pushEnv, ORIGIN: origin, STATE_TABLE: durable.tableName });
-      grantKeys(notifier, durable, ["GetItem"], ["ACCOUNT#*"]);
-      grantKeys(notifier, subscriptions, ["GetItem", "PutItem"], ["DEVICES#*"]);
-      grantKeys(notifier, subscriptions, ["DeleteItem"], ["ENDPOINT#*"]);
-      vapid.grantRead(notifier);
-      notifier.addEventSource(new sources.SqsEventSource(pushQueue, { batchSize: 1, maxConcurrency: 5 }));
+
+    let student: lambda.Function | undefined;
+    if (c.webPortal && c.webDomain) {
+      student = run("StudentApi", "student", "handler", {
+        ...allowlistEnv, ...verificationEnv, MESSAGES_TABLE: messages.tableName, RP_ID: c.webDomain,
+        ...pushEnv,
+        SCHOOL_EMAIL_RECOVERY: String(c.schoolEmailRecovery),
+        SCHOOL_EMAIL_OTP: String(c.schoolEmailOtp),
+        ...(edgeProofSecret && !props.stageEdgeOrigin ? { EDGE_ORIGIN_PROOF_SECRET: edgeProofSecret.secretArn } : {}),
+      });
+      if (edgeProofSecret && !props.stageEdgeOrigin) edgeProofSecret.grantRead(student);
+      grantKeys(student, durable, ["GetItem"], ["WL#*", "ACCOUNT#*", "CRED#*", "REC#*"]);
+      grantKeys(student, durable, ["PutItem", "DeleteItem"], ["CRED#*", "REC#*"]);
+      grantKeys(student, durable, ["UpdateItem", "ConditionCheckItem"], ["ACCOUNT#*", "CRED#*"]);
+      if (subscriptions && vapid && pushQueue && pushEnv) {
+        grantKeys(student, subscriptions, ["GetItem"], ["DEVICES#*"]);
+        grantKeys(student, subscriptions, ["PutItem"], ["DEVICES#*", "ENDPOINT#*"]);
+        grantKeys(student, subscriptions, ["DeleteItem"], ["ENDPOINT#*"]);
+        grantKeys(student, subscriptions, ["UpdateItem"], ["REGISTRATION#*"]);
+        vapid.grantRead(student);
+        const notifier = run("PushNotifier", "push-worker", "handler", { ...pushEnv, ORIGIN: origin, STATE_TABLE: durable.tableName });
+        grantKeys(notifier, durable, ["GetItem"], ["ACCOUNT#*"]);
+        grantKeys(notifier, subscriptions, ["GetItem", "PutItem"], ["DEVICES#*"]);
+        grantKeys(notifier, subscriptions, ["DeleteItem"], ["ENDPOINT#*"]);
+        vapid.grantRead(notifier);
+        notifier.addEventSource(new sources.SqsEventSource(pushQueue, { batchSize: 1, maxConcurrency: 5 }));
+      }
+      grantKeys(student, ephemeral, ["GetItem", "PutItem", "DeleteItem", "ConditionCheckItem"], ["RATE#*", "VERIFY#*", "AUTH#*", "SESSION#*", "OTP#*"]);
+      grantKeys(student, ephemeral, ["UpdateItem"], ["RATE#OTP#*", "RATE#ALIAS_TRY#*", "OTP#*", "VERIFY#*"]);
+      messages.grant(student, "dynamodb:Query");
+      mac.grant(student, "kms:GenerateMac");
     }
-    grantKeys(student, ephemeral, ["GetItem", "PutItem", "DeleteItem", "ConditionCheckItem"], ["RATE#*", "VERIFY#*", "AUTH#*", "SESSION#*", "OTP#*"]);
-    grantKeys(student, ephemeral, ["UpdateItem"], ["RATE#OTP#*", "RATE#ALIAS_TRY#*", "OTP#*", "VERIFY#*"]);
-    messages.grant(student, "dynamodb:Query");
-    mac.grant(student, "kms:GenerateMac");
     grantKeys(admin, ephemeral, ["PutItem"], ["RATE#*", "VERIFY#*"]);
     grantKeys(admin, ephemeral, ["GetItem"], ["RATE#INVITED#*"]);
-    for (const fn of [admin, student]) {
+    for (const fn of student ? [admin, student] : [admin]) {
       fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ["ses:SendEmail"],
         resources: [this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain })],
@@ -279,16 +356,83 @@ export class MailboxStack extends Stack {
     for (const permission of permissions) rule.addResourceDependency(permission);
     if (raw.policy) rule.node.addDependency(raw.policy);
 
-    const http = new api.HttpApi(this, "Api", {
-      createDefaultStage: false,
-    });
-    new api.HttpStage(this, "ApiStage", { httpApi: http, stageName: "$default", autoDeploy: true, throttle: {
-      rateLimit: 50, burstLimit: 100,
-    } });
-    const studentIntegration = new integrations.HttpLambdaIntegration("StudentIntegration", student);
-    http.addRoutes({
-      path: "/api/{proxy+}", methods: [api.HttpMethod.GET, api.HttpMethod.POST], integration: studentIntegration,
-    });
+    if (conciergeAddress) {
+      const conciergeAdmit = run("ConciergeAdmission", "concierge-admit", "admit", {
+        MAIL_DOMAIN: c.mailDomain,
+        SCHOOL_DOMAINS: JSON.stringify(c.schoolDomains),
+        CONCIERGE_ADDRESS: conciergeAddress,
+      }, 10);
+      const conciergeProcess = run("ConciergeProcessor", "concierge", "processConcierge", {
+        ...allowlistEnv,
+        EPHEMERAL_TABLE: ephemeral.tableName,
+        MESSAGES_TABLE: messages.tableName,
+        RAW_BUCKET: raw.bucketName,
+        ORIGIN: origin,
+        CONCIERGE_ADDRESS: conciergeAddress,
+        CONCIERGE_MODEL_ID: c.conciergeModelId,
+        CONCIERGE_LIMITS: JSON.stringify(c.conciergeLimits),
+      }, 30, 512);
+      grantKeys(conciergeProcess, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
+      grantKeys(conciergeProcess, durable, ["UpdateItem"], ["ACCOUNT#*"]);
+      grantKeys(conciergeProcess, ephemeral, ["GetItem", "PutItem", "UpdateItem"], ["RATE#CONCIERGE#*"]);
+      messages.grant(conciergeProcess, "dynamodb:Query");
+      mac.grant(conciergeProcess, "kms:GenerateMac");
+      raw.grantRead(conciergeProcess, "mail/*");
+      raw.grantDelete(conciergeProcess, "mail/*");
+      conciergeProcess.addToRolePolicy(new iam.PolicyStatement({
+        actions: ["ses:SendEmail"],
+        resources: [this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain })],
+        conditions: { StringEquals: { "ses:FromAddress": conciergeAddress } },
+      }));
+      conciergeProcess.addToRolePolicy(new iam.PolicyStatement({
+        actions: ["bedrock:InvokeModel"],
+        resources: bedrockResourceArns(c.conciergeModelId, this.region, this.account),
+      }));
+      new lambda.EventInvokeConfig(this, "ConciergeProcessorRetry", {
+        function: conciergeProcess, maxEventAge: Duration.minutes(2), retryAttempts: 1,
+      });
+      new watch.Alarm(this, "ConciergeProcessorErrors", {
+        metric: conciergeProcess.metricErrors({ period: Duration.minutes(5) }), threshold: 1, evaluationPeriods: 1,
+      });
+
+      const conciergeRuleName = "student-mailbox-concierge";
+      const conciergeRuleArn = this.formatArn({
+        service: "ses", resource: "receipt-rule-set", resourceName: `${rulesName}:receipt-rule/${conciergeRuleName}`,
+        arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+      });
+      const conciergePermissions = [conciergeAdmit, conciergeProcess].map((fn) => new lambda.CfnPermission(this, `${fn.node.id}SesInvoke`, {
+        action: "lambda:InvokeFunction", functionName: fn.functionArn, principal: "ses.amazonaws.com",
+        sourceAccount: this.account, sourceArn: conciergeRuleArn,
+      }));
+      raw.addToResourcePolicy(new iam.PolicyStatement({
+        principals: [new iam.ServicePrincipal("ses.amazonaws.com")],
+        actions: ["s3:PutObject"],
+        resources: [raw.arnForObjects("mail/*")],
+        conditions: { StringEquals: { "AWS:SourceAccount": this.account, "AWS:SourceArn": conciergeRuleArn } },
+      }));
+      const conciergeRule = new ses.CfnReceiptRule(this, "ConciergeReceiptRule", {
+        ruleSetName: rulesName,
+        after: ruleName,
+        rule: {
+          name: conciergeRuleName,
+          enabled: true,
+          recipients: [conciergeAddress],
+          scanEnabled: true,
+          tlsPolicy: "Require",
+          actions: [
+            { lambdaAction: { functionArn: conciergeAdmit.functionArn, invocationType: "RequestResponse" } },
+            { s3Action: { bucketName: raw.bucketName, objectKeyPrefix: "mail/" } },
+            { lambdaAction: { functionArn: conciergeProcess.functionArn, invocationType: "Event" } },
+          ],
+        },
+      });
+      conciergeRule.addResourceDependency(rule);
+      if (ownedRuleSet) conciergeRule.addResourceDependency(ownedRuleSet);
+      for (const permission of conciergePermissions) conciergeRule.addResourceDependency(permission);
+      if (raw.policy) conciergeRule.node.addDependency(raw.policy);
+      new CfnOutput(this, "ConciergeAddress", { value: conciergeAddress });
+    }
+
     const staffApi = new api.HttpApi(this, "StaffApi", {
       createDefaultStage: false,
     });
@@ -301,79 +445,93 @@ export class MailboxStack extends Stack {
       authorizer: new auth.HttpIamAuthorizer(),
     });
     staffApi.addRoutes({
-      path: "/staff/allowlist-export", methods: [api.HttpMethod.POST],
+      path: "/staff/allowlist-export/{system}", methods: [api.HttpMethod.POST],
       integration: new integrations.HttpLambdaIntegration("AllowlistExportIntegration", exporter),
       authorizer: new auth.HttpIamAuthorizer(),
     });
 
-    const assets = new s3.Bucket(this, "WebAssets", {
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, enforceSSL: true,
-      encryption: s3.BucketEncryption.S3_MANAGED, removalPolicy: RemovalPolicy.DESTROY, autoDeleteObjects: true,
-    });
-    const certificate = new acm.Certificate(this, "WebCertificate", {
-      domainName: c.webDomain, validation: acm.CertificateValidation.fromDns(zone),
-    });
-    const security = new edge.ResponseHeadersPolicy(this, "Headers", {
-      securityHeadersBehavior: {
-        contentSecurityPolicy: { contentSecurityPolicy: "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'", override: true },
-        contentTypeOptions: { override: true },
-        frameOptions: { frameOption: edge.HeadersFrameOption.DENY, override: true },
-        referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
-        strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
-      },
-    });
-    const captchaHeaders = c.captchaProtection ? new edge.ResponseHeadersPolicy(this, "CaptchaHeaders", {
-      securityHeadersBehavior: {
-        contentTypeOptions: { override: true },
-        frameOptions: { frameOption: edge.HeadersFrameOption.DENY, override: true },
-        referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
-        strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
-      },
-    }) : undefined;
-    const webAcl = c.captchaProtection ? mailboxWebAcl(this) : undefined;
-    const assetOrigin = origins.S3BucketOrigin.withOriginAccessControl(assets);
-    const distribution = new edge.Distribution(this, "Web", {
-      domainNames: [c.webDomain], certificate, defaultRootObject: "index.html",
-      webAclId: webAcl?.attrArn,
-      minimumProtocolVersion: edge.SecurityPolicyProtocol.TLS_V1_2_2021,
-      defaultBehavior: {
-        origin: assetOrigin,
-        viewerProtocolPolicy: edge.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-        responseHeadersPolicy: security,
-      },
-      additionalBehaviors: {
-        ...(c.captchaProtection && captchaHeaders ? {
-          [captchaPagePath]: {
-            origin: assetOrigin,
-            viewerProtocolPolicy: edge.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-            responseHeadersPolicy: captchaHeaders,
-          },
-        } : {}),
-        "/api/*": {
-          origin: new origins.HttpOrigin(Fn.select(2, Fn.split("/", http.apiEndpoint)), {
-            protocolPolicy: edge.OriginProtocolPolicy.HTTPS_ONLY,
-            ...(edgeProofHeader ? { customHeaders: { [edgeOriginHeader]: edgeProofHeader } } : {}),
-          }),
-          viewerProtocolPolicy: edge.ViewerProtocolPolicy.HTTPS_ONLY,
-          allowedMethods: edge.AllowedMethods.ALLOW_ALL, cachePolicy: edge.CachePolicy.CACHING_DISABLED,
-          originRequestPolicy: edge.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+    if (c.webPortal && c.webDomain && student) {
+      const http = new api.HttpApi(this, "Api", {
+        createDefaultStage: false,
+      });
+      new api.HttpStage(this, "ApiStage", { httpApi: http, stageName: "$default", autoDeploy: true, throttle: {
+        rateLimit: 50, burstLimit: 100,
+      } });
+      const studentIntegration = new integrations.HttpLambdaIntegration("StudentIntegration", student);
+      http.addRoutes({
+        path: "/api/{proxy+}", methods: [api.HttpMethod.GET, api.HttpMethod.POST], integration: studentIntegration,
+      });
+
+      const assets = new s3.Bucket(this, "WebAssets", {
+        blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL, enforceSSL: true,
+        encryption: s3.BucketEncryption.S3_MANAGED, removalPolicy: RemovalPolicy.DESTROY, autoDeleteObjects: true,
+      });
+      const certificate = new acm.Certificate(this, "WebCertificate", {
+        domainName: c.webDomain, validation: acm.CertificateValidation.fromDns(zone),
+      });
+      const security = new edge.ResponseHeadersPolicy(this, "Headers", {
+        securityHeadersBehavior: {
+          contentSecurityPolicy: { contentSecurityPolicy: "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'", override: true },
+          contentTypeOptions: { override: true },
+          frameOptions: { frameOption: edge.HeadersFrameOption.DENY, override: true },
+          referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
+          strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
+        },
+      });
+      const captchaHeaders = c.captchaProtection ? new edge.ResponseHeadersPolicy(this, "CaptchaHeaders", {
+        securityHeadersBehavior: {
+          contentTypeOptions: { override: true },
+          frameOptions: { frameOption: edge.HeadersFrameOption.DENY, override: true },
+          referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
+          strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
+        },
+      }) : undefined;
+      const webAcl = c.captchaProtection ? mailboxWebAcl(this) : undefined;
+      const assetOrigin = origins.S3BucketOrigin.withOriginAccessControl(assets);
+      const distribution = new edge.Distribution(this, "Web", {
+        domainNames: [c.webDomain], certificate, defaultRootObject: "index.html",
+        webAclId: webAcl?.attrArn,
+        minimumProtocolVersion: edge.SecurityPolicyProtocol.TLS_V1_2_2021,
+        defaultBehavior: {
+          origin: assetOrigin,
+          viewerProtocolPolicy: edge.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
           responseHeadersPolicy: security,
         },
-      },
-    });
-    new deployment.BucketDeployment(this, "DeployWeb", {
-      destinationBucket: assets, sources: [deployment.Source.asset("dist/web")],
-      distribution, distributionPaths: ["/", "/index.html", "/app.js", "/style.css", "/logo.svg", captchaPagePath,
-        "/push-worker.js", "/manifest.webmanifest"],
-    });
-    const webTarget = dns.RecordTarget.fromAlias(new dnsTargets.CloudFrontTarget(distribution));
-    new dns.ARecord(this, "WebIpv4", { zone, recordName: c.webDomain, target: webTarget });
-    new dns.AaaaRecord(this, "WebIpv6", { zone, recordName: c.webDomain, target: webTarget });
-    new CfnOutput(this, "StudentUrl", { value: origin });
+        additionalBehaviors: {
+          ...(c.captchaProtection && captchaHeaders ? {
+            [captchaPagePath]: {
+              origin: assetOrigin,
+              viewerProtocolPolicy: edge.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
+              responseHeadersPolicy: captchaHeaders,
+            },
+          } : {}),
+          "/api/*": {
+            origin: new origins.HttpOrigin(Fn.select(2, Fn.split("/", http.apiEndpoint)), {
+              protocolPolicy: edge.OriginProtocolPolicy.HTTPS_ONLY,
+              ...(edgeProofHeader ? { customHeaders: { [edgeOriginHeader]: edgeProofHeader } } : {}),
+            }),
+            viewerProtocolPolicy: edge.ViewerProtocolPolicy.HTTPS_ONLY,
+            allowedMethods: edge.AllowedMethods.ALLOW_ALL, cachePolicy: edge.CachePolicy.CACHING_DISABLED,
+            originRequestPolicy: edge.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
+            responseHeadersPolicy: security,
+          },
+        },
+      });
+      new deployment.BucketDeployment(this, "DeployWeb", {
+        destinationBucket: assets, sources: [deployment.Source.asset("dist/web")],
+        distribution, distributionPaths: ["/", "/index.html", "/app.js", "/style.css", "/logo.svg", captchaPagePath,
+          "/push-worker.js", "/manifest.webmanifest"],
+      });
+      const webTarget = dns.RecordTarget.fromAlias(new dnsTargets.CloudFrontTarget(distribution));
+      new dns.ARecord(this, "WebIpv4", { zone, recordName: c.webDomain, target: webTarget });
+      new dns.AaaaRecord(this, "WebIpv6", { zone, recordName: c.webDomain, target: webTarget });
+      new CfnOutput(this, "StudentUrl", { value: origin });
+    }
+    new CfnOutput(this, "DeploymentMode", { value: c.deploymentMode });
     new CfnOutput(this, "AllowlistEndpoint", { value: `${staffApi.apiEndpoint}/staff/allowlist` });
     new CfnOutput(this, "AllowlistInvokeArn", { value: staffApi.arnForExecuteApi("POST", "/staff/allowlist", "$default") });
     new CfnOutput(this, "AllowlistExportEndpoint", { value: `${staffApi.apiEndpoint}/staff/allowlist-export` });
-    new CfnOutput(this, "AllowlistExportInvokeArn", { value: staffApi.arnForExecuteApi("POST", "/staff/allowlist-export", "$default") });
+    new CfnOutput(this, "AllowlistExportInvokeArn", { value: staffApi.arnForExecuteApi("POST", "/staff/allowlist-export/*", "$default") });
     new CfnOutput(this, "ReceiptRuleSetName", { value: rulesName });
   }
 }

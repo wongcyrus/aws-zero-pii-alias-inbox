@@ -31,13 +31,27 @@ export async function readRoster(file: string) {
   return rows;
 }
 
-export function adminClient(endpoint: string, route: "/staff/allowlist" | "/staff/allowlist-export") {
+import { isSystemId } from "../src/policy.js";
+
+export function adminClient(endpoint: string, route: "/staff/allowlist" | "/staff/allowlist-export", system?: string) {
   const url = new URL(endpoint);
   const region = /^[a-z0-9]+\.execute-api\.(us-east-1)\.amazonaws\.com$/.exec(url.hostname)?.[1];
-  if (url.protocol !== "https:" || !region || url.port || url.username || url.password ||
-      url.pathname !== route || url.search || url.hash) {
+  let path = url.pathname;
+  if (route === "/staff/allowlist-export") {
+    if (system !== undefined) {
+      if (!isSystemId(system)) throw new OperatorError("System ID must use lowercase letters, digits, and hyphens.");
+      if (path === route) path = `${route}/${system}`;
+      else if (path !== `${route}/${system}`) throw new OperatorError("Endpoint path does not match the requested --system.");
+    } else if (!/^\/staff\/allowlist-export\/[a-z0-9][a-z0-9-]{0,31}$/.test(path)) {
+      throw new OperatorError("Specify --system <id> or pass a system-scoped export endpoint URL.");
+    }
+  } else if (path !== route) {
     throw new OperatorError("Use the matching endpoint output from the CDK stack.");
   }
+  if (url.protocol !== "https:" || !region || url.port || url.username || url.password || url.search || url.hash) {
+    throw new OperatorError("Use the matching endpoint output from the CDK stack.");
+  }
+  url.pathname = path;
   const signer = new SignatureV4({ service: "execute-api", region, credentials: defaultProvider(), sha256: Sha256 });
   return async (data: object) => {
     const body = JSON.stringify(data);

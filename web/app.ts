@@ -230,6 +230,15 @@ function view(alias?: string, recoveryCode?: string) {
     show("recovery", Boolean(recoveryCode));
   }
   if (!alias) {
+    activeAliases = [];
+    latestMessages = [];
+    selectedSystemFilter = null;
+    $("alias-list").replaceChildren();
+    delete $("alias-list").dataset.signature;
+    $("system-filters").replaceChildren();
+    show("system-filters", false);
+    show("alias-single", true);
+    show("alias-list", false);
     $("messages").replaceChildren();
     $<HTMLDetailsElement>("passkey-settings").open = false;
     $<HTMLDetailsElement>("alias-copy-settings").open = false;
@@ -239,17 +248,183 @@ function view(alias?: string, recoveryCode?: string) {
   }
 }
 
+type SystemAliasView = {
+  system: string;
+  label: string;
+  address: string;
+  previous?: { address: string; expiresAt: number };
+};
+
+type InboxMessage = {
+  sk: string; label: string; system?: string; recipient?: string; retiring?: boolean;
+  code?: string; link?: string; expiresAt: number;
+  subject?: string; body?: string; bodyTruncated?: boolean;
+};
+
 type Inbox = {
   alias: string;
-  messages: {
-    sk: string; label: string; code?: string; link?: string; expiresAt: number;
-    subject?: string; body?: string; bodyTruncated?: boolean;
-  }[];
+  aliases?: SystemAliasView[];
+  messages: InboxMessage[];
   canAddPasskey: boolean;
   hasPasskey?: boolean;
 };
 
+let activeAliases: SystemAliasView[] = [];
+let latestMessages: InboxMessage[] = [];
+let selectedSystemFilter: string | null = null;
+
+const shortDate = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 const receivedTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+
+function formatGraceRemaining(expiresAt: number, nowMs = Date.now()) {
+  const seconds = Math.max(0, Math.ceil((expiresAt * 1000 - nowMs) / 1000));
+  if (seconds < 3600) return `${Math.max(1, Math.ceil(seconds / 60))}m left`;
+  if (seconds < 86400) return `${Math.ceil(seconds / 3600)}h left`;
+  const days = Math.ceil(seconds / 86400);
+  return `${days} ${days === 1 ? "day" : "days"} left`;
+}
+
+function shortAlias(address: string) {
+  const local = address.split("@", 1)[0] ?? address;
+  const parts = local.split("-");
+  return parts.length > 2 ? `${parts[0]}-${parts[1]}-…` : local;
+}
+
+function renderAliases(aliases: SystemAliasView[], primary?: string) {
+  activeAliases = aliases;
+  const multiOrRotating = aliases.length > 1 || aliases.some((item) => Boolean(item.previous));
+  $("alias").textContent = aliases[0]?.address ?? primary ?? "";
+  $("alias-heading").textContent = aliases.length > 1 ? "Your system aliases" : "Your alias address";
+  $("alias-subtitle").textContent = aliases.length > 1
+    ? "Copy the matching address for each system. Aliases are managed by your administrator—never reuse one across systems."
+    : "Give this address to outside services instead of your usual email.";
+  $("alias-copy-label").textContent = aliases.length > 1 ? "Email me my aliases" : "Email me my alias";
+
+  show("alias-single", !multiOrRotating);
+  show("alias-list", multiOrRotating);
+  if (!multiOrRotating) {
+    $("alias-list").replaceChildren();
+    return;
+  }
+
+  const container = $("alias-list");
+  const sorted = [...aliases].sort((a, b) => Number(Boolean(b.previous)) - Number(Boolean(a.previous)));
+  const signature = JSON.stringify(sorted.map(({ system, label, address, previous }) => [system, label, address, previous?.address, previous?.expiresAt]));
+  if (container.dataset.signature === signature) return;
+  container.dataset.signature = signature;
+
+  const cards = sorted.map((item) => {
+    const row = document.createElement("div");
+    row.className = item.previous ? "system-row system-row-rotating" : "system-row";
+    row.dataset.system = item.system;
+
+    const header = document.createElement("div");
+    header.className = "system-row-header";
+    const name = document.createElement("span");
+    name.className = "system-name";
+    name.textContent = item.label;
+    const pill = document.createElement("span");
+    if (item.previous) {
+      pill.className = "pill pill-warning";
+      pill.textContent = `Rotation in progress · ${formatGraceRemaining(item.previous.expiresAt)}`;
+    } else {
+      pill.className = "pill";
+      pill.dataset.state = "on";
+      pill.textContent = "Active";
+    }
+    header.append(name, pill);
+    row.append(header);
+
+    if (item.previous) {
+      const deadline = shortDate.format(new Date(item.previous.expiresAt * 1000));
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = `Update your email on ${item.label} before ${deadline}. Verification emails sent to either address arrive below until then.`;
+      row.append(note);
+    }
+
+    const currentBox = document.createElement("div");
+    currentBox.className = "alias-inline";
+    const currentCol = document.createElement("div");
+    currentCol.className = "alias-col";
+    if (item.previous) {
+      const role = document.createElement("span");
+      role.className = "alias-role";
+      role.textContent = "New address (use this now)";
+      currentCol.append(role);
+    }
+    const currentValue = document.createElement("p");
+    currentValue.className = "alias-value";
+    currentValue.textContent = item.address;
+    currentCol.append(currentValue);
+    const copyNew = document.createElement("button");
+    copyNew.type = "button";
+    copyNew.className = "btn btn-primary btn-sm";
+    copyNew.textContent = item.previous ? "Copy new" : "Copy address";
+    copyNew.addEventListener("click", () => { void copyText(item.address, copyNew, `${item.label} alias copied.`); });
+    currentBox.append(currentCol, copyNew);
+    row.append(currentBox);
+
+    if (item.previous) {
+      const prev = item.previous;
+      const deadline = shortDate.format(new Date(prev.expiresAt * 1000));
+      const oldBox = document.createElement("div");
+      oldBox.className = "alias-inline alias-inline-retiring";
+      const oldCol = document.createElement("div");
+      oldCol.className = "alias-col";
+      const role = document.createElement("span");
+      role.className = "alias-role";
+      role.textContent = `Previous address · retires ${deadline}`;
+      const oldValue = document.createElement("p");
+      oldValue.className = "alias-value";
+      oldValue.textContent = prev.address;
+      oldCol.append(role, oldValue);
+      const copyOld = document.createElement("button");
+      copyOld.type = "button";
+      copyOld.className = "btn btn-secondary btn-sm";
+      copyOld.textContent = "Copy old";
+      copyOld.addEventListener("click", () => { void copyText(prev.address, copyOld, `Previous ${item.label} alias copied.`); });
+      oldBox.append(oldCol, copyOld);
+      row.append(oldBox);
+    }
+
+    return row;
+  });
+  container.replaceChildren(...cards);
+}
+
+function renderSystemFilters(live: InboxMessage[]) {
+  const bar = $("system-filters");
+  if (activeAliases.length <= 1) {
+    selectedSystemFilter = null;
+    show("system-filters", false);
+    bar.replaceChildren();
+    return;
+  }
+  if (selectedSystemFilter && !activeAliases.some((item) => item.system === selectedSystemFilter)) {
+    selectedSystemFilter = null;
+  }
+  show("system-filters", true);
+  const buttons: HTMLButtonElement[] = [];
+  const makeChip = (id: string | null, label: string, count: number) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "filter-chip";
+    btn.setAttribute("aria-pressed", String(selectedSystemFilter === id));
+    btn.textContent = count > 0 ? `${label} (${count})` : label;
+    btn.addEventListener("click", () => {
+      selectedSystemFilter = id;
+      renderMessages(latestMessages, true);
+    });
+    return btn;
+  };
+  buttons.push(makeChip(null, "All", live.length));
+  for (const alias of activeAliases) {
+    const count = live.filter((msg) => msg.system === alias.system).length;
+    buttons.push(makeChip(alias.system, alias.label, count));
+  }
+  bar.replaceChildren(...buttons);
+}
 
 function formatExpiry(expiresAt: number, nowMs = Date.now()) {
   const seconds = Math.max(0, Math.ceil((expiresAt * 1000 - nowMs) / 1000));
@@ -276,21 +451,28 @@ function updateExpiryLabels() {
   show("empty", !$("messages").childElementCount);
 }
 
-function renderMessages(messages: Inbox["messages"]) {
+function renderMessages(messages: Inbox["messages"], forceRender = false) {
+  latestMessages = messages;
   const container = $("messages");
   const nowMs = Date.now();
-  const live = messages.filter(({ expiresAt }) => expiresAt * 1000 > nowMs);
+  const allLive = messages.filter(({ expiresAt }) => expiresAt * 1000 > nowMs);
+  renderSystemFilters(allLive);
+  const live = selectedSystemFilter
+    ? allLive.filter((message) => message.system === selectedSystemFilter)
+    : allLive;
   show("empty", live.length === 0);
-  if (container.childElementCount === live.length &&
+  if (!forceRender && container.childElementCount === live.length &&
       live.every(({ sk }, index) => (container.children[index] as HTMLElement).dataset.key === sk)) {
     updateExpiryLabels();
     return;
   }
+  const showRecipient = activeAliases.length > 1 || activeAliases.some((item) => Boolean(item.previous));
   const rows = live.map((message) => {
     const row = document.createElement("article");
     row.className = "mail-message";
     row.dataset.key = message.sk;
     row.dataset.expires = String(message.expiresAt);
+    if (message.system) row.dataset.system = message.system;
 
     const header = document.createElement("div");
     header.className = "mail-header";
@@ -304,6 +486,9 @@ function renderMessages(messages: Inbox["messages"]) {
     const meta = document.createElement("p");
     meta.className = "mail-meta";
     meta.append(`From: ${message.label}`);
+    if (showRecipient && message.recipient) {
+      meta.append(` · To: ${shortAlias(message.recipient)}`);
+    }
     const received = new Date(Number(message.sk.split("#", 1)[0]) * 1000);
     if (Number.isFinite(received.getTime())) {
       const time = document.createElement("time");
@@ -313,11 +498,20 @@ function renderMessages(messages: Inbox["messages"]) {
     }
     titleWrap.append(title, meta);
 
+    const badges = document.createElement("div");
+    badges.className = "mail-badges";
+    if (message.retiring) {
+      const retiringBadge = document.createElement("span");
+      retiringBadge.className = "pill pill-warning";
+      retiringBadge.textContent = "Retiring address";
+      badges.append(retiringBadge);
+    }
     const expiry = document.createElement("span");
     expiry.className = "pill expiry-pill";
     expiry.textContent = formatExpiry(message.expiresAt, nowMs);
     expiry.dataset.urgent = message.expiresAt * 1000 - nowMs <= 120_000 ? "true" : "false";
-    header.append(titleWrap, expiry);
+    badges.append(expiry);
+    header.append(titleWrap, badges);
     row.append(header);
 
     const actions = document.createElement("div");
@@ -398,9 +592,10 @@ async function refresh(force = false, manual = false) {
     refreshBtn.textContent = "Refreshing...";
   }
   try {
-    const { alias, messages, canAddPasskey, hasPasskey } = await request<Inbox>("inbox");
+    const { alias, aliases, messages, canAddPasskey, hasPasskey } = await request<Inbox>("inbox");
     if (version !== inboxVersion) return;
     view(alias);
+    renderAliases(aliases ?? [], alias);
     updatePasskeySettings(canAddPasskey, hasPasskey ?? true);
     renderMessages(messages);
     if (manual) statusMessage("Inbox updated.", "info");
@@ -589,6 +784,10 @@ $("copy-address").addEventListener("click", () => {
   void copyText($("alias").textContent ?? "", $<HTMLButtonElement>("copy-address"), "Alias address copied.");
 });
 
+$("copy-concierge").addEventListener("click", () => {
+  void copyText($("concierge-address").textContent ?? "", $<HTMLButtonElement>("copy-concierge"), "Email assistant address copied.");
+});
+
 $("address-copy").addEventListener("submit", action(async () => {
   const field = $<HTMLInputElement>("copy-email");
   const email = field.value;
@@ -608,12 +807,26 @@ $("hide-recovery").addEventListener("click", () => {
 
 view();
 if (!verificationToken) void refresh();
-void request<{ emailRecovery: boolean; schoolEmailOtp: boolean; captchaProtection: boolean; webPush?: boolean }>("config").then(({
-  emailRecovery, schoolEmailOtp, captchaProtection, webPush: notifications,
+void request<{
+  emailRecovery: boolean;
+  schoolEmailOtp: boolean;
+  captchaProtection: boolean;
+  webPush?: boolean;
+  conciergeAddress?: string;
+}>("config").then(({
+  emailRecovery, schoolEmailOtp, captchaProtection, webPush: notifications, conciergeAddress,
 }) => {
   show("school-recovery", emailRecovery);
   show("school-otp", schoolEmailOtp);
   show("email-signin-divider", schoolEmailOtp);
+  if (conciergeAddress) {
+    $("concierge-address").textContent = conciergeAddress;
+    $<HTMLAnchorElement>("mailto-concierge").href =
+      `mailto:${encodeURIComponent(conciergeAddress)}?subject=${encodeURIComponent("My aliases and recent codes")}`;
+    show("email-concierge", true);
+  } else {
+    show("email-concierge", false);
+  }
   emailCaptchaRequired = captchaProtection;
   updateEmailCodeStep();
   if (schoolEmailOtp && resumeEmailSignIn && !verificationToken && !signedIn) {

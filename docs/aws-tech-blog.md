@@ -1,95 +1,250 @@
-# Building a Passkey-Protected, Receive-Only Verification Inbox on Amazon SES and AWS Serverless
+# Building a Closed-Loop Anonymous Email Authentication System and Zero-PII AI Email Concierge on Amazon SES, Amazon Bedrock, and Strands Agents
 
-*By the Engineering Team | Categories: Amazon SES, AWS Serverless, Security, Identity & Compliance, AWS CDK*
+![Zero-PII Email Auth & AI Concierge on AWS Cover](images/blog-cover-1200x630.jpg)
 
-When schools, bootcamps, or workshops ask learners to sign up for external cloud labs and developer tools, participants are routinely forced to hand out their real institutional email addresses to dozens of third-party services. On the flip side, building a full webmail system introduces spam exposure, long-term PII storage, phishing risk, and high operational overhead.
+*Categories: Amazon SES, Amazon Bedrock, Strands Agents, AWS Serverless, Security, Identity & Compliance, AWS CDK*
 
-**AWS SES Alias Inbox** solves this with a focused, serverless architecture on AWS: every invited participant gets a single stable, random five-word alias (such as `cedar-harbor-quartz-linen-orbit@inbox.example.edu`) backed by a receive-only, passkey-protected web inbox. Only authenticated verification codes and allowlisted HTTPS sign-in links from approved senders are displayed, every message vanishes automatically **15 minutes after receipt**, and the application database never stores raw institutional email addresses—only an **AWS KMS HMAC-256** digest.
+Almost every modern application—identity providers like Amazon Cognito, cloud labs, learning portals, and third-party SaaS tools—still relies on an email address for **login, OTP, and forgot-password** flows. Yet today, a user's real email address is sensitive **Personally Identifiable Information (PII)**. Handing out real email addresses directly to every downstream system has become a serious privacy and compliance liability: every third-party app becomes another PII store, a breach in one system exposes real identities, and reusing the same email makes cross-system tracking trivial.
 
-In this post, we walk through the serverless AWS architecture, the security hardening decisions behind every control plane, the human-centered UX design (with real application captures), and the ~$10/month cost profile for a small pilot.
+**AWS SES Alias Inbox** solves this with a **closed-loop anonymous email authentication system** built around one clear idea: **hide real emails in one hardened place, serve only login, OTP, and forgot-password emails, make email rotation effortless when needed—and optionally let users chat with a Zero-PII AI Email Concierge right from their existing inbox without ever logging into a web portal**.
+
+- **Zero PII in downstream systems:** Every connected app (such as an Amazon Cognito User Pool using `EMAIL_OTP`, password reset, and passkeys) never sees a user's real email address—only an admin-assigned, random five-word alias unique to that specific system.
+- **Purpose-built for login, OTP, and forgot-password only:** Rather than running a permanent webmail server, the inbox is strictly receive-only, converts approved emails to safe plain text, and automatically deletes every message **15 minutes after receipt**.
+- **One place to hide PII (without storing raw PII at rest):** Even inside the gateway itself, Amazon DynamoDB never stores raw institutional email addresses—only an **AWS KMS HMAC-256** digest.
+- **Zero-login AI Email Concierge (inspired by the AWS SES + Strands Agents pattern):** Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), an opt-in conversational email assistant built with the **Strands Agents TypeScript SDK** and **Amazon Bedrock (Amazon Nova 2 Lite)** lets students email a dedicated assistant address (`helper@inbox.example.edu`) from their school inbox to retrieve per-system aliases, rotation status, or recent OTP codes—with zero web login, zero stored email addresses, and strict per-user and fleet-wide rate and token limits.
+- **Easy, lockout-free email rotation:** Administrators can rotate a user's alias for any individual system whenever needed using a two-phase dual-active grace window (or immediate emergency cutover), without touching other systems or breaking passkeys.
+
+In this post, we walk through the closed-loop privacy design, the four-plane serverless AWS architecture, the Zero-PII Strands Agents email concierge, admin-managed per-system isolation, two-phase email rotation, portal UX, encrypted offline disaster recovery, flexible deployment modes (`concierge-only`, `web-only`, or `both`), and the zero-free-tier cost profile (starting at `$1.80/month` fixed baseline in `concierge-only` mode).
+
+---
+
+## Closed-loop anonymous authentication: one place to hide PII
+
+In a conventional multi-app setup, every application stores real user emails in its own database, identity provider, and logs. Auditing, rotating, or revoking access means chasing PII across every system.
+
+With a **closed-loop anonymous email authentication** architecture, PII is collapsed out of every downstream system and isolated behind a single AWS-managed privacy boundary:
+
+| Property | Traditional multi-app email | Closed-loop anonymous alias inbox |
+| :--- | :--- | :--- |
+| **Downstream app identity (e.g., Cognito, SaaS)** | Real email address (PII replicated in every app) | Random per-system 5-word alias (`amber-river-...`)—zero real PII |
+| **Cross-system correlation** | Trivial (same email across all systems) | Impossible—every `(user, system)` pair has an independent alias |
+| **Where PII protection lives** | Spread across every app and vendor | **One hardened place** (and DynamoDB stores only KMS HMAC-256 digests) |
+| **Inbound mail surface** | Open SMTP mailbox (spam, phishing, permanent archive) | **Closed loop:** DMARC `PASS` + exact approved sender per system + 15-minute plain-text retention |
+| **User access options** | Separate logins per system | Passkey web portal **or** zero-login AI Email Concierge from their verified school inbox |
+| **Admin mapping & audit** | Shared user directory across systems | System-scoped IAM export (`POST /staff/allowlist-export/{system}`)—operators only see their own system |
+
+### Why not just use one centralized SSO system everywhere?
+
+A natural question is: *why not federate every application through a single SAML/OIDC identity provider?* In reality, centralized SSO is often impossible across a real-world mix of systems:
+
+- **No central IdP access or approval:** Individual teams, instructors, or project owners rarely have administrative access or IT approval to register external or experimental apps in a central institutional IdP (such as Entra ID, Okta, or Shibboleth)—making SSO unavailable even when a tool technically supports it.
+- **Third-party systems you don't own:** External SaaS platforms, vendor sandboxes, and educational lab tools often lack SAML/OIDC support altogether or gate it behind enterprise-tier plans.
+- **Legacy applications:** Older internal or departmental systems were built around classic email-and-password, OTP, and forgot-password flows and cannot be retrofitted with modern federation without a costly rewrite.
+- **Email-layer compatibility with zero downstream changes:** Because **AWS SES Alias Inbox** operates at the universal email layer, it protects real PII across *any* external or legacy system—without needing central IdP integration, vendor contracts, or application code changes. When a system *does* have its own identity pool (such as Amazon Cognito), feeding it a per-system alias keeps that downstream directory completely PII-free.
+
+### How the closed loop works end to end
+
+![How Closed-Loop Zero-PII Aliases and Two-Phase Rotation Work](images/infographic-closed-loop-rotation.jpg)
+
+1. **Admin provisions per-system aliases:** Staff import a roster for System A (`--system github`) and System B (`--system cloud-lab`). Each real email maps via a KMS HMAC to one internal account with separate random aliases per system.
+2. **User retrieves their alias in one place (Web Portal or Email Concierge):** The user either signs into the Alias Inbox portal with a passkey (or email code) to copy their System A alias—or simply emails the deployment's AI Email Concierge (`helper@inbox.example.edu`) from their school inbox without logging in at all.
+3. **Closed-loop verification delivery:** System A (for instance, Amazon Cognito `EMAIL_OTP` sending from `noreply@inbox.example.edu`) emails the System A alias. Amazon SES verifies TLS, DMARC, spam, and virus verdicts; `MailAdmission` checks that the alias is active and the sender matches System A's exact policy; `MailProcessor` converts the email to safe plain text (using `mailparser` and `html-to-text`) and retains it for 15 minutes before automatic deletion.
+4. **Centralized rotation & kill switch:** Rotating PII for System A uses a lockout-free two-phase grace window in one place; revoking a user globally blocks every downstream system's mail, blocks concierge access, and invalidates web sessions in a single write.
 
 ---
 
 ## Architecture overview
 
-A core design principle of AWS SES Alias Inbox is **strict separation of entry paths and blast radii**. Public web traffic, IAM-authenticated staff operations, and inbound SMTP mail never share the same trust boundary or throttling pool.
+A core design principle of AWS SES Alias Inbox is **strict separation of entry paths, IAM permissions, and blast radii**. Public web traffic, IAM-authenticated staff operations, inbound verification mail, and the opt-in Zero-PII AI Email Concierge operate across **four isolated serverless planes** deployed with AWS CDK in `us-east-1` (where CloudFront ACM certificates, Amazon SES inbound receiving, and Amazon Bedrock cross-region inference profiles operate together):
 
-![AWS SES Alias Inbox Serverless Architecture](images/aws-architecture-diagram.jpg)
-
-The AWS CDK stack (`us-east-1`, where CloudFront certificates and Amazon SES inbound receiving operate together) partitions the workload into three serverless planes:
+![AWS SES Alias Inbox Serverless Architecture with Zero-PII AI Email Concierge](images/aws-architecture-diagram.jpg)
 
 ### 1. Public web & authentication plane
-- **Amazon Route 53 & AWS Certificate Manager (ACM):** Terminates TLS 1.2+ on a dedicated web subdomain (`https://mailbox.example.edu`) without touching the parent domain's existing web or mail records.
-- **Amazon CloudFront & AWS WAF:** Serves the static web assets from a private **Amazon S3** bucket via Origin Access Control (OAC) with a strict Content Security Policy (`default-src 'self'; frame-ancestors 'none'; object-src 'none'; form-action 'self'`). AWS WAF protects the distribution with:
+- **Amazon Route 53 & AWS Certificate Manager (ACM):** Terminates TLS 1.2+ on a dedicated web subdomain (`https://mailbox.example.edu`) without modifying the parent domain's existing web or mail records.
+- **Amazon CloudFront & AWS WAF:** Serves static web assets from a private **Amazon S3** bucket via Origin Access Control (OAC) with strict response headers (`Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS). AWS WAF protects the distribution with:
   - Mandatory **CAPTCHA** on `POST /api/email-code/start` and `/captcha.html`
   - Burst **CAPTCHA** (30 requests per 5 minutes per IP) on `POST /api/email/start`
-  - An IP-based **rate-limit block** (120 `POST` requests per 5 minutes per IP) across `/api/*` to prevent unauthenticated DynamoDB write amplification
-- **Origin-proof enforcement with AWS Secrets Manager:** CloudFront attaches a high-entropy `x-mailbox-origin-proof` header when forwarding `/api/*` requests to the public **Amazon API Gateway (HTTP API)**. Rather than baking that secret into plaintext Lambda environment variables, the `StudentApi` **AWS Lambda** function retrieves and caches the secret directly from **AWS Secrets Manager** at runtime and verifies it using constant-time comparison (`crypto.timingSafeEqual`). Direct calls to API Gateway that try to bypass CloudFront and AWS WAF receive `403 Forbidden`.
-- **Passwordless WebAuthn Passkeys + optional Email Code fallback:** Sessions use `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), strict `Origin` header validation, and `application/json` content-type enforcement.
+  - An IP-based **rate-limit block** (120 `POST` requests per 5 minutes per IP, plus 300 all-method requests per 5 minutes per IP) across `/api/*`
+- **Runtime origin-proof enforcement:** CloudFront attaches a high-entropy `x-mailbox-origin-proof` header to `/api/*` origin requests. The `StudentApi` **AWS Lambda** function retrieves and caches the secret from **AWS Secrets Manager** at runtime and verifies it with constant-time comparison (`crypto.timingSafeEqual`), rejecting direct API Gateway calls that attempt to bypass CloudFront and AWS WAF.
+- **Passwordless WebAuthn Passkeys + optional Email Code fallback:** Sessions use `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), strict `Origin` validation, and `application/json` enforcement. One-time email codes use atomic DynamoDB conditional updates to enforce a 5-guess limit and 5-minute lifetime.
+- **Dynamic feature discovery (`GET /api/config`):** Rather than hardcoding deployment-specific addresses in static frontend assets, `StudentApi` dynamically advertises active features—including `conciergeAddress` when `emailConcierge: true`—so every deployment displays its own assistant email on the pre-login screen automatically.
 
 ### 2. Isolated staff administration plane
-- **Dedicated `StaffApi` HTTP API Gateway:** Staff allowlist imports, invitations, revocations, and roster mapping exports live on a **separate** API Gateway HTTP API with its own stage throttle and **AWS IAM (SigV4)** authorizer (`HttpIamAuthorizer`). A public traffic spike on `/api/*` can never starve staff administrative actions.
-- **Zero raw PII in DynamoDB:** Both `AdminImport` and `AllowlistExport` Lambda functions normalize email addresses and derive a keyed lookup token (`WL#v1#<base64url>`) via **AWS KMS `GenerateMac` (`HMAC_256`)**. The application database holds only the pseudonymous HMAC, account state (`pending` → `active` → `disabled`), and assigned alias.
-- **Least-privilege DynamoDB IAM policies:** Every Lambda role is restricted with `dynamodb:LeadingKeys` IAM condition keys (`ForAllValues:StringLike` plus `Null: false`) so functions can only touch their exact key prefixes (for example, `AllowlistExport` has strictly `dynamodb:GetItem` on `WL#*` and `ACCOUNT#*` and `kms:GenerateMac`—zero write permissions).
+- **Dedicated `StaffApi` HTTP API Gateway:** Staff allowlist provisioning, invitations, rotations, revocations, and roster exports run on a separate HTTP API with its own throttling pool and **AWS IAM (SigV4)** authorization (`HttpIamAuthorizer`).
+- **Zero raw PII in DynamoDB:** `AdminImport` and `AllowlistExport` normalize institutional email addresses and compute a keyed lookup token (`WL#v1#<base64url>`) via **AWS KMS `GenerateMac` (`HMAC_256`)**. The durable `Accounts` table stores only the pseudonymous HMAC, account state, per-system aliases, and WebAuthn public keys.
+- **Least-privilege IAM with `dynamodb:LeadingKeys`:** Every Lambda role is scoped to its exact key prefixes (`ForAllValues:StringLike` + `Null: false`). `StudentApi` has zero write or delete access to `ALIAS#*`—only IAM-authenticated `AdminImport` can provision, rotate, or disable aliases.
 
-### 3. Inbound mail, 15-minute expiry & zero-content Web Push plane
-- **Amazon SES Receiving with synchronous pre-staging admission:** The SES receipt rule requires TLS, runs spam and virus scanning, and invokes the `MailAdmission` Lambda synchronously (`RequestResponse`) **before** any bytes touch Amazon S3. Messages that fail DMARC (`PASS`), spam (`PASS`), virus (`PASS`), single-recipient alias lookup, or approved-sender domain matching return `STOP_RULE` and are dropped immediately.
-- **Transient S3 staging & strict extraction:** Admitted mail (capped at 256 KB) is staged briefly in a private, unversioned S3 bucket, parsed by `MailProcessor`, and **deleted immediately** upon completion. Only messages containing an unambiguous verification code or an allowlisted HTTPS link (strict host, exact/subtree path prefix, no credentials, no ports, no percent-encoded path traversal) are saved to the `ShortLivedMessages` **Amazon DynamoDB** table with a 15-minute expiry. HTML-only emails are converted to plain text; remote images, scripts, and attachments are never rendered.
-- **Deterministic expiry cleanup:** The API filters out expired messages immediately at 15 minutes, while an **Amazon EventBridge** schedule triggers the `Cleanup` Lambda every 5 minutes to physically purge expired DynamoDB items and any orphaned S3 staging objects (with DynamoDB TTL and S3 lifecycle rules as defense-in-depth fallbacks).
-- **Opt-in, payload-free Web Push:** When enabled, `MailProcessor` enqueues only `{ id, expiresAt }` to an **Amazon SQS** queue (`WebPushQueue`). A separate `PushNotifier` Lambda reads the VAPID seed from Secrets Manager and sends an **empty-payload** VAPID push notification to allowlisted browser push endpoints (`fcm.googleapis.com`, `updates.push.services.mozilla.com`, `*.push.apple.com`, `*.notify.windows.com`). The browser displays a generic *"New mail in your Alias Inbox"* alert—never leaking codes, senders, or aliases through third-party push relays.
+### 3. Closed-loop alias inbound, 15-minute expiry & payload-free Web Push plane
+- **Amazon SES Receiving with pre-staging admission:** The `student-mailbox-inbound` receipt rule requires TLS, enables spam/virus scanning, and invokes `MailAdmission` synchronously (`RequestResponse`) **before** any raw bytes reach S3. Messages failing DMARC (`PASS`), spam (`PASS`), virus (`PASS`), active recipient lookup, or system-sender matching return `STOP_RULE` immediately.
+- **Transient S3 staging & safe plain-text display:** Admitted mail (capped at 256 KB) is staged briefly in a private, unversioned S3 bucket, parsed with `mailparser` and `html-to-text` by `MailProcessor` (stripping scripts, remote images, and attachments while handling HTML-only or empty `text/plain` multipart emails cleanly), and **deleted immediately** upon completion. Every authenticated email from an approved sender—whether a 6-digit verification email, an 8-digit Cognito `EMAIL_OTP`, a temporary password, or an account notice—is stored in `ShortLivedMessages` for 15 minutes. Whenever an unambiguous code or allowlisted HTTPS link is detected, the UI surfaces a one-click **Copy code** or **Open verified link** action above the plain-text body.
+- **Deterministic cleanup:** The API hides messages immediately at the 15-minute mark while an **Amazon EventBridge** rule triggers `Cleanup` every 5 minutes to purge expired DynamoDB items and any orphaned S3 staging objects (with DynamoDB TTL and S3 lifecycle rules as fallbacks).
+- **Opt-in, payload-free Web Push:** When enabled, `MailProcessor` enqueues only `{ id, expiresAt }` to an **Amazon SQS** queue. A separate `PushNotifier` Lambda sends an empty-payload VAPID push to allowlisted browser push services—showing a generic *"New mail in your Alias Inbox"* alert without ever leaking codes, senders, or aliases to third-party push relays.
 
----
-
-## Security hardening deep dive
-
-During a thorough security review of the codebase, we identified and fixed several subtle authentication, concurrency, and infrastructure vulnerabilities worth highlighting for anyone building serverless auth systems on AWS:
-
-| Security area | Risk identified | Defensive fix implemented |
-| :--- | :--- | :--- |
-| **Invitation & recovery link binding** | `startRegistration` and `finishRegistration` only validated `input.email` when present (`!== undefined`), allowing anyone with a leaked `#verify=` link to omit `email`, skip ownership verification, and suppress the victim's alias-copy email alert. | Made `matchingSchoolEmail` mandatory on all `enroll` and `email-recovery` start/finish calls. |
-| **Pseudonymity / KMS oracle protection** | `POST /api/email/alias` and `POST /api/passkey/register/start` ran `matchingSchoolEmail` (KMS HMAC + DynamoDB lookup) before any rate limit, allowing a stolen session or 7-day invite token to brute-force which real email owns an alias. | Added atomic DynamoDB attempt caps (`RATE#ALIAS_TRY#` per hour and `attempts` on `VERIFY#` records) checked **before** invoking KMS. |
-| **OTP brute-force race condition** | `checkOtp` read `attempts` with `GetItem` and incremented only after a mismatch, allowing parallel requests to exceed the 5-guess cap before the counter updated. | Replaced with an atomic `UpdateCommand` (`ADD attempts :one` with `ConditionExpression: "attribute_exists(pk) AND expiresAt > :time AND attempts < :limit"`) returning `ALL_NEW` **before** verifying the HMAC. |
-| **Origin-proof secret handling** | Passing `.secretValue.unsafeUnwrap()` into Lambda environment variables exposed the WAF-bypass header in plaintext to any principal with `lambda:GetFunctionConfiguration`. | Switched `StudentApi` to fetch and cache `EDGE_ORIGIN_PROOF_SECRET` from Secrets Manager via IAM `secretsmanager:GetSecretValue`. |
-| **Control-plane throttle isolation** | Public `/api/*` and IAM `/staff/*` shared one API Gateway stage throttle (`50 req/s`), letting unauthenticated bursts throttle staff imports/revocations. | Separated `/staff/*` onto a dedicated `StaffApi` HTTP API and added a WAF IP rate-based block rule on `POST /api/*`. |
-| **Push endpoint lock cleanup** | `deletePushDevice` removed the device from `DEVICES#<id>` but left `ENDPOINT#<hash>` locked to the old account for 90 days, blocking re-registration on shared devices. | Granted scoped `dynamodb:DeleteItem` on `ENDPOINT#*` and conditionally deleted `ENDPOINT#<hash>` (`#owner = :id`) atomically on opt-out. |
+### 4. Zero-PII AI Email Concierge plane (opt-in)
+- **Dedicated SES Receipt Rule (`student-mailbox-concierge`):** Matches only the configured assistant address (for example, `helper@inbox.example.edu`) with TLS required and spam/virus scanning enabled.
+- **Stateless Admission Lambda (`ConciergeAdmission`, 18 KB bundle):** Runs synchronously (`RequestResponse`) with **zero IAM data permissions** to enforce SPF verification, envelope alignment, school-domain membership, and RFC 3834 loop protection before a single byte is staged in S3.
+- **Isolated Strands Agent Lambda (`ConciergeProcessor`):** Runs asynchronously (`Event`) with the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) backed by **Amazon Bedrock (Amazon Nova 2 Lite)** (`us.amazon.nova-2-lite-v1:0`). Its IAM policy is strictly separated from `MailProcessor`: read-only access to `WL#*`, `ACCOUNT#*`, and `ShortLivedMessages` (plus first-email `pending → active` activation on `ACCOUNT#*`), `RATE#CONCIERGE#*` counters in `EphemeralAuth`, `kms:GenerateMac`, `ses:SendEmail` conditioned on `ses:FromAddress = helper@inbox.example.edu`, and least-privilege `bedrock:InvokeModel` scoped solely to the cross-region inference profile and underlying foundation model ARNs—never `bedrock:*`.
 
 ---
 
-## Designing a human-centered UI (zero frameworks, strict CSP)
+## Zero-PII AI Email Concierge with Strands Agents and Amazon Nova 2 Lite
 
-Security tools fail when their UI fights human intuition. The initial prototype masked email inputs with `type="password"` (making typos invisible behind anti-enumeration error messages), scattered notifications and account settings above and below the inbox with nested `<details>` accordions, and omitted basic essentials like a one-click **Copy code** button or live expiry countdowns.
+This feature was directly inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), which demonstrates how **Amazon SES** and **Strands Agents** turn email itself into a natural conversational interface for users.
 
-We redesigned the entire frontend in vanilla HTML, TypeScript, and CSS—with zero third-party UI frameworks, zero inline scripts/styles, automatic light and dark color schemes, WCAG-friendly touch targets, and full compatibility with `default-src 'self'` CSP.
+### Adapting the AWS blog pattern for Zero-PII authentication
 
-### Clear, intent-based sign-in grouping
+![Zero-PII AI Email Concierge: 5-Stage Security and Token Budget Flow](images/infographic-ai-concierge-flow.jpg)
 
-On the sign-out screen, returning users immediately see **Sign in** with Passkey as the primary action and Email code grouped cleanly right beneath an `OR` divider. Onboarding instructions (**First time here?**) and **Lost your passkey? Recover your account** (combining email recovery and saved recovery codes, with an accessible `Show`/`Hide` toggle) sit cleanly below as secondary cards.
+While the reference AWS blog focuses on persistent customer-support conversations backed by Amazon Bedrock AgentCore runtime and memory, a privacy-shielded verification inbox has very different constraints: **we must never persist a student's real email address or conversation history**, and we want `$0` idle compute cost. We therefore adapted the pattern to run **Strands Agents SDK inside an ephemeral AWS Lambda** with five defense-in-depth guardrails:
 
-![Sign-in screen with Passkey and Email Code grouped cleanly](images/ui-sign-in.png)
+#### 1. Preventing forged emails—even when school domains publish `DMARC p=none`
+Many real-world university and enterprise mail domains publish valid SPF records (such as Microsoft 365 or Cisco IronPort gateways) but keep DMARC at `p=none` in monitoring mode, which causes Amazon SES to report `dmarcVerdict = GRAY`. Simply checking `dmarcVerdict === "PASS"` would reject legitimate students, while skipping sender authentication would open the assistant to spoofing.
 
-When signing in with an email code, visible `type="email"` validation lets users verify their address before requesting a code. Submitting transitions cleanly into **Step 2**, displaying the target address, an 8-digit `autocomplete="one-time-code"` field, an inline resend cooldown timer, and a **Change email** escape hatch so users are never stuck fighting two overlapping forms.
+`ConciergeAdmission` solves this by requiring **all five checks together**:
+1. **Verified transport & malware checks:** `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, and `virusVerdict === "PASS"`.
+2. **Institutional domain & single-header check:** Rejects RFC 5322 duplicate `From:` header smuggling and validates the single `From:` address against `schoolDomains`.
+3. **Strict envelope alignment (`Return-Path === From`):** Proves SPF authenticated the exact sending mailbox, not an attacker's own domain spoofing the `From:` header. Optional enterprise gateway BATV bounce tags (for example `prvs=<tag>=user@staff.example.edu`) are normalized strictly while preserving exact `local@domain` alignment.
+4. **Loop & mailing-list rejection:** Drops messages containing `Auto-Submitted` (other than `no`), `Precedence: bulk|junk|list|auto_reply`, `X-Auto-Response-Suppress`, `Resent-From`, `List-Id`, or `List-Unsubscribe`.
+5. **Reply strictly to the verified `From` address:** `Reply-To` headers are completely ignored, and outbound replies set `Auto-Submitted: auto-replied`, `Precedence: auto_reply`, `X-Auto-Response-Suppress: All`, plus sanitized `In-Reply-To` and `References` threading headers.
 
-![Email code verification Step 2 with cooldown timer and Change email option](images/ui-email-code.png)
+#### 2. True Zero-PII execution (email exists in RAM only)
+When `ConciergeProcessor` runs:
+- A pre-KMS fleet-wide circuit breaker (`RATE#CONCIERGE#MIN#<minute>`, max 60/min) drops sudden flood waves before KMS or S3 reads occur.
+- The verified `fromEmail` is passed to **AWS KMS `GenerateMac`** in memory to derive `WL#v1#<hmac>` → opaque `account.id`. Unknown or disabled accounts are silently ignored (preventing allowlist enumeration).
+- If an allowlisted account is still `pending`, the first authenticated school email atomically activates it (`pending → active`, setting `otpOnly: true` so the student can still add a passkey later), meaning students genuinely **never have to sign into the web portal**.
+- Before anything reaches Strands or Bedrock, `sanitizeUserQuestion()` strips quoted reply chains, truncates input (`maxInputChars: 1200`), and scrubs any occurrence of the sender's email address from subject and body.
+- Strands runs with `printer: false` (never logging aliases, codes, or prompts to CloudWatch) and `ConciergeProcessor` deletes the staged MIME object from S3 inside a `finally` block regardless of outcome.
 
-### Action-first inbox & unified settings
+#### 3. Server-bound Zod tools & Output Phishing URL Guard (prompt-injection safe)
+Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, the agent is given strictly **read-only** tools where `account.id` is bound in server closure and **never accepted as a tool parameter**:
 
-Once signed in, the interface follows the exact priority order a user cares about:
+- `list_my_aliases`: Returns only the authenticated account's active per-system aliases and any active rotation grace deadlines.
+- `get_recent_messages`: Optionally filters by a validated configured `system` ID and clamped `limit` (1–10) over unexpired rows in `ShortLivedMessages` for `pk = account.id`, stripping any non-allowlisted URLs out of message bodies before they reach the model.
+- `get_service_help`: Returns non-personal portal and privacy instructions.
 
-1. **Your alias address:** Clearly labeled, monospace, selectable, with instant `"Copied!"` feedback.
-2. **Verification emails:** Front and center with a manual **Refresh** button (alongside 5-second auto-polling), live per-message **expiry badges** (`Expires in 14m`, turning urgent in the final 2 minutes), prominent extracted codes with one-click **Copy code** buttons, and verified HTTPS links clearly separated from the plain-text body.
-3. **Settings & security:** Notifications (with live status pill), Passkeys (context-aware: *"Set up a passkey"* for OTP-only accounts vs. *"Add a backup passkey"*), and **Email me my alias** are grouped together as flat, scannable rows below the inbox—no nested accordions.
+As a final defense against direct or indirect prompt injection, user email text is isolated inside `<untrusted_user_email>` delimiters and every LLM reply passes through `sanitizeConciergeReply()` before SES sends it—removing control/BiDi spoofing characters, bounding length, and replacing any URL that is not the portal `origin` or an exact pre-approved link from the student's live messages with `[link removed for security]`. Even under an adversarial prompt, the assistant cannot send phishing links from your domain.
 
-![Signed-in Alias Inbox in Light Mode showing alias card, verification codes, live expiry, and unified settings](images/ui-inbox-light.png)
+#### 4. Multi-layer per-user & fleet-wide rate and token limits (with `$0` non-LLM fallbacks)
+To protect Bedrock spend and prevent abuse or mail loops, every concierge request passes through both **DynamoDB TTL counters** (`RATE#CONCIERGE#*` in `EphemeralAuth`, keyed only by opaque `account.id`) and **native Strands `InvokeLimits`**:
 
-Both light and dark themes adapt automatically to `prefers-color-scheme`. When a user enrolls or recovers a passkey, a high-contrast **Save your recovery code** alert pins cleanly at the top of the inbox until dismissed.
+| Control layer | Default limit | Scope | Behavior when exceeded |
+| :--- | :--- | :--- | :--- |
+| **Per-user cooldown** | `30s` between emails | Per `account.id` | Sends a `$0` non-LLM reminder (max 1 notice per 10 min) + portal link |
+| **Per-user request caps** | `15` / hour, `50` / day | Per `account.id` | Sends a `$0` non-LLM rate-limit reminder (max 1 per 10 min) + portal link |
+| **Fleet-wide request cap** | `1,000` / day | Global | Sends a `$0` non-LLM busy notice (max 1 per 10 min) + portal link |
+| **Per-email LLM bounds** | `1,200` input chars, `384` output tokens/call, `3` tool turns | Per email | Enforced via truncation + `BedrockModel.maxTokens` + Strands `InvokeLimits` |
+| **Per-user token budget** | `15,000` tokens / day | Per `account.id` | Skips Bedrock (`$0` LLM) and replies with a deterministic plain-text summary |
+| **Fleet-wide token budget** | `300,000` tokens / day | Global | Skips Bedrock (`$0` LLM) and replies with a deterministic plain-text summary |
+
+Because both the rate-limit reminder and the token-budget fallback summary are pure TypeScript templates (`$0` Bedrock cost), students always get a clear answer or their urgent verification codes—even if the daily AI token budget is exhausted—while LLM spend stays strictly bounded.
+
+---
+
+## Admin-managed per-system aliases & cross-system isolation
+
+Users never create or memorize separate throwaway emails. Instead, administrators define configured systems (such as `github` and `cloud-lab`) and enroll rosters per system:
+
+- **One distinct alias per `(user, system)`:** Importing the same participant into `github` and `cloud-lab` reuses their single `account.id` while allocating two completely unrelated random five-word aliases. External services cannot correlate a user across platforms.
+- **Technical cross-system inbound block:** Each `ALIAS#<address>` record is bound to its `system` ID, and `MailAdmission` matches senders strictly within that system's profile (including optional exact `fromAddress` locking such as `noreply@inbox.example.edu`). If a user accidentally pastes System A's alias into System B, System B's verification email is dropped before S3 staging.
+- **IAM-scoped per-system export:** Staff exports use `POST /staff/allowlist-export/{system}`. AWS IAM policies can restrict each system's operator to invoking only their own `{system}` route (`.../POST/staff/allowlist-export/github`), returning strictly that system's `(temporary_email, school_email, status)` CSV—so no single system operator receives a cross-system mapping linking two platforms together.
+
+---
+
+## Two-phase email rotation (zero lockout)
+
+Rotating an email address on real external systems requires care: signing in to change an email often sends a 2FA code to the **old** address, while confirming the change sends a verification code to the **new** address—and users migrate on different days.
+
+AWS SES Alias Inbox implements **two-phase admin rotation** per `(user, system)`:
+
+1. **Graceful rotation (`--rotate --grace-days 7`, default):**
+   - Atomically mints `new-alias` while keeping `old-alias` active with an `expiresAt` deadline.
+   - During the grace window, verified mail from that system's approved sender(s) is accepted for **both** addresses and tagged in the inbox (and surfaced by the AI Email Concierge) so users can tell authorizing codes on the retiring address apart from confirmation codes on the new address.
+   - Rerunning `--rotate` on an interrupted batch is idempotent (`already-rotating`) and never prematurely kills `old-alias`.
+   - `POST /staff/allowlist-export/{system}` includes both `active` (new) and `rotating` (previous) rows during the grace window so staff `VLOOKUP` sheets match migrated and unmigrated users alike.
+   - Optional `--notify` sends a paced (10s/domain) reminder asking users to sign in (or email the assistant) and update their address before the deadline.
+2. **Automatic cutover & emergency mode:**
+   - The exact second `expiresAt` passes (no cron needed), `MailAdmission` rejects mail to `old-alias` (`STOP_RULE`), the portal hides it, and exports stop listing it. `ALIAS#<old>` stays tombstoned forever and is never recycled.
+   - Admins can also finish a grace window early with `--cutover`, or cut off a compromised alias immediately with `--rotate --immediate`.
+   - Because passkeys (`CRED#`), recovery codes (`REC#`), and Web Push (`DEVICES#`) are keyed by `account.id`, rotation never breaks sign-in or device notifications.
+
+---
+
+## User experience walkthrough
+
+The web portal is built with vanilla HTML, TypeScript, and CSS—zero third-party UI frameworks, automatic Light and Dark mode, accessible touch targets, and strict `default-src 'self'` CSP compliance.
+
+### Sign-in screen & zero-login Email Assistant option
+
+Returning users sign in directly with a saved passkey or expand **Sign in with an email code** within the primary card. When `emailConcierge: true` is enabled for the deployment, the pre-login screen dynamically loads the deployment's assistant address from `GET /api/config` and displays a **Prefer not to sign in? Use Email Assistant** card right underneath—with one-click **Copy address** and **Compose email** buttons so users can check aliases or codes directly from their school inbox without creating a passkey or signing in.
+
+![Sign-in screen with Passkey, Email Code, and dynamic Zero-PII Email Assistant option](images/ui-sign-in.png)
+
+### Zero-login AI Email Concierge in action
+
+Students who prefer not to open the web portal at all can simply email the assistant from their school inbox (for example, *"What is my login email?"* in Outlook on mobile or desktop). Within seconds, **Strands Agents** and **Amazon Nova 2 Lite** query the student's server-bound read-only tools and reply directly inside the thread with their per-system aliases—and offer to check recent verification messages—without storing the student's real email address:
+
+![Live threaded reply from the Zero-PII AI Email Concierge in Outlook with private aliases and domain redacted](images/ui-email-concierge-reply.png)
+
+When using an email code on the web, visible `type="email"` input validation helps users avoid typos before requesting a code. Step 2 clearly displays the target email, an 8-digit `autocomplete="one-time-code"` field, an inline resend countdown, and a **Change email** button.
+
+![Email code verification Step 2 with resend countdown and Change email button](images/ui-email-code.png)
+
+### Multi-system portal & rotation banner
+
+After signing in once, users see every system assigned to them with one-click **Copy address** buttons—nothing to memorize. When an administrator starts a graceful rotation, that system pins to the top with a clear **Rotation in progress** banner offering both **Copy new** and **Copy old** buttons alongside the cutover date.
+
+Below the aliases, **Verification emails** provides system filter chips (`All`, `GitHub Classroom`, `Cloud Lab Portal`), a manual **Refresh** button alongside 5-second auto-polling, live expiry countdowns, **`Retiring address`** badges for mail arriving on an old alias during rotation, and one-click **Copy code** buttons. **Settings & security** groups Notifications, Passkeys, and Email me my aliases neatly at the bottom.
+
+![Signed-in Alias Inbox in Light Mode showing multi-system aliases, active rotation banner, system filters, and verification codes](images/ui-inbox-light.png)
+
+Dark mode adapts automatically via `prefers-color-scheme`. When a passkey is first created or recovered, a high-contrast **Save your recovery code** alert pins at the top of the inbox until dismissed.
 
 ![Signed-in Alias Inbox in Dark Mode with one-time recovery code banner and expanded Passkey settings](images/ui-inbox-dark.png)
 
 ---
 
-## Deploying and testing locally
+## Offline encrypted backup & cross-account disaster recovery
 
-You can validate TypeScript types, unit/security tests, CDK synthesis, and the full end-to-end headless Chrome integration test (with a virtual WebAuthn authenticator and in-memory AWS mocks) without touching an AWS account:
+Because the 15-minute mailbox (`ShortLivedMessages`), transient `RawStaging` S3 objects, and `EphemeralAuth` sessions/rate-limit counters are disposable, offline disaster recovery only needs the durable `Accounts` table (`WL#`, `ACCOUNT#`, `ALIAS#`, `CRED#`, `REC#`) and `mailbox.config.json`.
+
+The project includes zero-dependency encrypted backup and restore CLI scripts (`scrypt` + **AES-256-GCM** authenticated encryption, atomic `0600` files):
+
+```sh
+# Take an encrypted offline backup (excludes the 15-minute mailbox)
+npm run backup-state -- --mappings outputs/github-map.csv,outputs/cloud-lab-map.csv
+
+# Dry-run restore verification (no AWS writes without --apply)
+npm run restore-state -- backups/state-TIMESTAMP.bak.enc
+
+# Same-account restore (direct) or cross-account rebuild (auto-rekeys WL# HMACs under the new KMS key)
+npm run restore-state -- backups/state-TIMESTAMP.bak.enc --mappings outputs/github-map.csv --apply
+```
+
+Because AWS KMS HMAC keys cannot be exported from KMS hardware, including exported mapping CSVs enables **cross-account disaster recovery**: during restore into a new AWS account with a new KMS key, `restore-state` recomputes `WL#v1#<new-hmac>` while preserving every account, alias, rotation state, recovery code, and WebAuthn passkey (which keeps working seamlessly under the same domain).
+
+---
+
+## Deployment modes, required settings & testing
+
+You can deploy **only the Email Concierge**, **only the Web UI**, or **both** using the `deploymentMode` setting in `mailbox.config.json` (or override it directly at deploy time via `-c mode=...` / `--mode ...`). Choosing `concierge-only` completely omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, Secrets Manager, and Web Push—cutting fixed AWS baseline cost by **~80%** (from `~$9.20–$9.50/month` down to **`$1.80/month`** with zero Free Tier).
+
+### Deployment modes & required settings
+
+| Mode | What is deployed | Required settings in `mailbox.config.json` | Optional / mode-specific settings |
+| :--- | :--- | :--- | :--- |
+| **`concierge-only`** | SES inbound + Zero-PII AI Email Concierge (Strands + Nova 2 Lite) + Staff IAM API + KMS + DynamoDB (**no WAF, CloudFront, ACM, Secrets Manager, or Web UI**) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`, `deploymentMode: "concierge-only"` (`webDomain` is **not required**) | `conciergeLocalPart` (default `helper`), `conciergeModelId` (default `us.amazon.nova-2-lite-v1:0`), `conciergeLimits`, `manageSenderDmarc`, `activeReceiptRuleSet` |
+| **`web-only`** | Passkey / Email OTP Web Portal (CloudFront + WAF + Secrets Manager + StudentApi) + SES alias inbound + Staff IAM API (**no Bedrock / AI Concierge**) | All core settings above **plus** `webDomain` + `deploymentMode: "web-only"` | `captchaProtection`, `schoolEmailOtp`, `schoolEmailRecovery`, `webPush`, `manageSenderDmarc`, `activeReceiptRuleSet` |
+| **`both`** | Full Web Portal (showing dynamic pre-login Email Assistant card) **plus** Zero-PII AI Email Concierge | All core settings above **plus** `webDomain` + `deploymentMode: "both"` | All web settings **and** all concierge settings |
+
+**AWS account & DNS prerequisites:**
+- Deploy in **`us-east-1`** (required for CloudFront ACM certificates, Amazon SES inbound receiving, and `us.amazon.nova-2-lite-v1:0` cross-region inference).
+- An existing public **Amazon Route 53 hosted zone** delegated for `zoneName` (CDK only touches `<mailDomain>` and, when Web UI is enabled, `<webDomain>`—leaving parent domain MX/web records untouched).
+- **Amazon SES production sending access** in `us-east-1` (sandbox restricts outbound replies/invitations to manually verified recipients).
+- For `concierge-only` / `both`: **Amazon Bedrock** access in `us-east-1` for `us.amazon.nova-2-lite-v1:0` (Amazon Nova models work serverless out of the box without Marketplace subscriptions) and institutional `schoolDomains` with valid **SPF** records (`DMARC p=none` / `GRAY` is fully supported).
+
+### Local validation & deployment commands
+
+Validate TypeScript types, all 47 unit/concierge/security/multi-system/deployment-mode/DR/CDK tests, CDK synthesis, and the full headless Chrome E2E suite (virtual WebAuthn authenticator + in-memory AWS mocks) locally without touching AWS:
 
 ```sh
 npm ci
@@ -97,41 +252,85 @@ npm run typecheck
 npm test
 npm run test:browser
 CDK_DEFAULT_ACCOUNT=111111111111 npm run synth -- -c config=mailbox.config.example.json --quiet
+CDK_DEFAULT_ACCOUNT=111111111111 npm run synth -- -c config=mailbox.config.example.json -c mode=concierge-only --quiet
 ```
 
-To deploy to an AWS account with an existing Route 53 public hosted zone:
+Example `mailbox.config.json` snippet for `concierge-only` or `both`:
+
+```json
+{
+  "deploymentMode": "both",
+  "emailConcierge": true,
+  "conciergeLocalPart": "helper",
+  "conciergeModelId": "us.amazon.nova-2-lite-v1:0",
+  "conciergeLimits": {
+    "cooldownSeconds": 30,
+    "maxRequestsPerHour": 15,
+    "maxRequestsPerDay": 50,
+    "globalMaxRequestsPerDay": 1000,
+    "maxInputChars": 1200,
+    "maxOutputTokens": 384,
+    "maxToolTurns": 3,
+    "maxTokensPerUserPerDay": 15000,
+    "globalMaxTokensPerDay": 300000
+  }
+}
+```
+
+Deploy in any mode (quick setup or advanced CDK):
 
 ```sh
-# Quick setup (provisions mailbox.<domain> and @inbox.<domain> in us-east-1)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu
+# Quick setup: choose concierge-only (~$1.80/mo fixed), web-only, or both
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both
 
-# Import a roster and send paced 7-day invitations
-npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --invite
+# Or advanced CDK deploy with CLI mode override (-c mode=concierge-only | web-only | both)
+npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-only
 
-# Export the private alias-to-email mapping locally (roster admin IAM role only)
-npm run export-allowlist -- students.csv 'ALLOWLIST_EXPORT_ENDPOINT_OUTPUT' class-map.csv
+# Provision users into separate systems and send paced 7-day invitations
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT' --system github --invite
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT' --system cloud-lab
+
+# Two-phase graceful rotation (7-day dual-active window + optional paced notice)
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT' --system github --rotate --grace-days 7 --notify
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT' --system github --cutover
+
+# System-scoped export for VLOOKUP (returns only that system's aliases)
+npm run export-allowlist -- students.csv 'ALLOWLIST_EXPORT_ENDPOINT' github-map.csv --system github
 ```
 
 ---
 
-## Monthly cost estimate
+## Monthly cost estimate (Zero AWS Free Tier assumed)
 
-Because every tier scales to zero when idle—Lambda, HTTP API Gateway, DynamoDB on-demand, S3, SQS, and SES—fixed baseline costs dominate a small pilot (~100,000 web requests and ~1,000 inbound/outbound emails per month):
+Because the AWS Free Tier expires after 12 months or is shared across AWS Organizations accounts, **every number below assumes zero Free Tier** using standard `us-east-1` pay-as-you-go list prices (including CloudWatch Alarms and Logs). Pilot workload: `100,000` web requests/month (when Web UI is enabled), `1,000` inbound + `1,000` outbound verification emails/month, and `500` AI Email Concierge conversations/month on **Amazon Nova 2 Lite** (`1.25M` input tokens at `$0.33/1M` + `0.15M` output tokens at `$2.75/1M` = `$0.82/month`):
 
-| AWS service | Estimated monthly cost (pilot) |
-| :--- | ---: |
-| **AWS WAF** (WebACL + CAPTCHA & rate-limit rules) | ~$7.36–$7.46 |
-| **AWS KMS** (1 customer-managed HMAC-256 key) | $1.00 |
-| **Route 53** (1 public hosted zone) | $0.50 |
-| **AWS Secrets Manager** (origin-proof secret) | $0.40 |
-| **Amazon SES** (1,000 inbound + 1,000 outbound emails) | ~$0.29–$0.35 |
-| **HTTP API Gateway, DynamoDB, Lambda** (before free tier) | ~$0.16 |
-| **Estimated total** | **~$9.75–$9.90 / month** |
+| AWS service (Zero Free Tier) | `concierge-only` | `web-only` | `both` |
+| :--- | ---: | ---: | ---: |
+| **AWS WAF** (WebACL + rules `$7.00` / `$7.30` from Feb 2027 + request usage) | $0.00 | $7.06–$7.76 | $7.06–$7.76 |
+| **AWS Secrets Manager** (`StudentEdgeProof` origin-proof secret; `+$0.40` if Web Push enabled) | $0.00 | $0.40 | $0.40 |
+| **Amazon CloudFront** (`100k` HTTPS requests + `0.5 GB` egress) | $0.00 | $0.14 | $0.14 |
+| **AWS KMS** (1 customer-managed HMAC-256 key) | $1.00 | $1.00 | $1.00 |
+| **Route 53** (1 public hosted zone; `$0` if reusing an existing zone) | $0.50 | $0.50 | $0.50 |
+| **CloudWatch Alarms** (`$0.10`/alarm/month) | $0.30 | $0.20 | $0.30 |
+| **Amazon SES** (inbound + 256 KB chunks + outbound sends) | $0.39 | $0.29 | $0.44 |
+| **Amazon Bedrock** (Nova 2 Lite, `500` tool-use replies; `$0` when idle) | $0.82 | $0.00 | $0.82 |
+| **HTTP API, DynamoDB, Lambda, S3, KMS API, DNS queries, CW Logs** | $0.16 | $0.24 | $0.28 |
+| **Fixed baseline (at zero traffic)** | **$1.80 / mo** | **$9.10–$9.40 / mo** | **$9.20–$9.50 / mo** |
+| **Estimated pilot total (Zero Free Tier)** | **~$3.17 / mo** | **~$9.83–$10.53 / mo** | **~$10.94–$11.64 / mo** |
 
-*(See [docs/costs.md](costs.md) for detailed pricing notes and budget alert recommendations.)*
+*(See [docs/costs.md](costs.md) for full unit rates, Web Push add-on costs, and budget alert recommendations.)*
+
+---
+
+## References
+
+- **AWS Messaging & Targeting Blog (inspiration for the SES + Strands Agents conversational email workflow):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)
+- **Strands Agents SDK:** [Strands Agents Documentation](https://strandsagents.com/)
+- **Amazon Bedrock Converse API & Cross-Region Inference:** [Amazon Bedrock User Guide](https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html)
 
 ---
 
 ## Conclusion
 
-By combining Amazon SES receipt-rule admission Lambdas, KMS HMAC pseudonymization, isolated IAM and public HTTP APIs, CloudFront + AWS WAF, and a clean WebAuthn-first frontend, **AWS SES Alias Inbox** delivers a practical privacy shield for verification emails at roughly $10/month—without storing raw user email addresses or managing a single server.
+By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, flexible deployment modes (`concierge-only` from `$1.80/month` fixed baseline with zero Free Tier, `web-only`, or `both`), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **Amazon Nova 2 Lite**, **AWS SES Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.

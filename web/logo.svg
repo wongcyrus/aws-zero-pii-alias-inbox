@@ -1,7 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <rect x="1" y="1" width="62" height="62" rx="16" fill="#19264A" stroke="#647BA5" stroke-width="2"/>
-  <rect x="11" y="16" width="39" height="30" rx="6" fill="#F5F8FF"/>
-  <path d="m13 20 15.3 12.2a3.5 3.5 0 0 0 4.4 0L48 20" fill="none" stroke="#4564A4" stroke-linecap="round" stroke-linejoin="round" stroke-width="3"/>
-  <circle cx="45" cy="44" r="13" fill="#8CE9DA" stroke="#19264A" stroke-width="3"/>
-  <path d="M47.7 43.8a3.1 3.1 0 1 1-3.1-3.1 3.1 3.1 0 0 1 3.1 3.1v1.5a1.8 1.8 0 0 0 3.6 0v-1.6a6.4 6.4 0 1 0-3.9 5.9" fill="none" stroke="#19264A" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#27407D"/>
+      <stop offset="55%" stop-color="#192852"/>
+      <stop offset="100%" stop-color="#0F1833"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(46 44) rotate(90) scale(20)">
+      <stop offset="0%" stop-color="#6BF0DC" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#6BF0DC" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="env" x1="12" y1="16" x2="48" y2="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#DCE7FC"/>
+    </linearGradient>
+    <linearGradient id="flap" x1="30" y1="16" x2="30" y2="33" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E7EFFD"/>
+    </linearGradient>
+    <linearGradient id="mint" x1="37" y1="31" x2="53" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9FF7E8"/>
+      <stop offset="100%" stop-color="#35C6B1"/>
+    </linearGradient>
+    <clipPath id="envClip">
+      <rect x="11" y="16" width="38" height="27" rx="5.5"/>
+    </clipPath>
+  </defs>
+
+  <!-- Rounded squircle badge -->
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#glow)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="15.25" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.5"/>
+
+  <!-- Precision envelope -->
+  <rect x="11" y="16" width="38" height="27" rx="5.5" fill="url(#env)"/>
+  <g clip-path="url(#envClip)">
+    <path d="M10 16L30 31.8L50 16Z" fill="url(#flap)"/>
+    <path d="M12.5 18.2L28.1 30.5a3.1 3.1 0 0 0 3.8 0L47.5 18.2" stroke="#2B4B91" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Privacy verification shield -->
+  <path d="M45.5 29L56 33.1v7.4c0 6.8-4.5 11.9-10.5 14.3-6-2.4-10.5-7.5-10.5-14.3v-7.4L45.5 29Z" fill="#121D3D"/>
+  <path d="M45.5 31.6L53.4 34.7v5.8c0 5.2-3.4 9.2-7.9 11.2-4.5-2-7.9-6-7.9-11.2v-5.8L45.5 31.6Z" fill="url(#mint)"/>
+  <path d="M41.7 41.3l2.6 2.7 5.3-5.4" stroke="#0E1E30" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

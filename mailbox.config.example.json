@@ -1,6 +1,7 @@
 {
   "zoneId": "Z00000000000000000000",
   "zoneName": "example.edu",
+  "deploymentMode": "web-only",
   "webDomain": "mailbox.example.edu",
   "mailDomain": "inbox.example.edu",
   "schoolDomains": ["students.example.edu"],
@@ -9,8 +10,16 @@
   "captchaProtection": true,
   "manageSenderDmarc": false,
   "webPush": false,
+  "emailConcierge": false,
+  "systems": [
+    {
+      "id": "classroom-app",
+      "label": "Classroom app"
+    }
+  ],
   "senders": [
     {
+      "system": "classroom-app",
       "domain": "login.example.org",
       "label": "Classroom app",
       "linkHosts": ["login.example.org"],

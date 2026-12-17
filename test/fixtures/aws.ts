@@ -106,7 +106,20 @@ export function mockAws() {
           current.expiresAt = action.Update.ExpressionAttributeValues?.[":expires"];
         }
         if (action.Update.TableName === "push") current.registrations = Number(current.registrations ?? 0) + 1;
-        if (action.Update.ExpressionAttributeValues?.[":no"] === false) current.enabled = false;
+        if (action.Update.ExpressionAttributeValues?.[":no"] === false) {
+          current.enabled = false;
+          if (action.Update.UpdateExpression?.includes("REMOVE expiresAt")) delete current.expiresAt;
+        }
+        if (action.Update.UpdateExpression?.includes("enabled = :yes, expiresAt = :expires")) {
+          current.enabled = true;
+          current.expiresAt = action.Update.ExpressionAttributeValues?.[":expires"];
+        }
+        if (action.Update.ExpressionAttributeValues?.[":aliases"] !== undefined) {
+          current.aliases = action.Update.ExpressionAttributeValues[":aliases"];
+        }
+        if (action.Update.ExpressionAttributeValues?.[":alias"] !== undefined) {
+          current.alias = action.Update.ExpressionAttributeValues[":alias"];
+        }
         if (action.Update.UpdateExpression?.includes("#status = :disabled")) {
           current.status = "disabled";
           current.epoch = Number(current.epoch) + 1;

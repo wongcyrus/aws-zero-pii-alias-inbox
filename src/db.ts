@@ -23,9 +23,19 @@ export function conflict(error: unknown) {
       ?.some(({ Code }) => Code === "ConditionalCheckFailed") === true;
 }
 
+import { defaultSystemId } from "./policy.js";
+
+export type SystemAlias = {
+  address: string;
+  status: "active" | "disabled";
+  updatedAt: number;
+  previous?: { address: string; expiresAt: number };
+};
+
 export type Account = {
   id: string;
   alias: string;
+  aliases?: Record<string, SystemAlias>;
   status: "pending" | "active" | "disabled";
   epoch: number;
   recoveryHash?: string;
@@ -33,4 +43,15 @@ export type Account = {
   otpOnly?: boolean;
 };
 export type Allowlisted = { id: string; enabled: boolean };
-export type Alias = { id: string };
+export type Alias = { id: string; system?: string; enabled?: boolean; expiresAt?: number };
+
+export function accountAliases(account: Account): Record<string, SystemAlias> {
+  if (account.aliases) return account.aliases;
+  return {
+    [defaultSystemId]: {
+      address: account.alias,
+      status: account.status === "disabled" ? "disabled" : "active",
+      updatedAt: 0,
+    },
+  };
+}

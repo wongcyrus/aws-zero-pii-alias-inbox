@@ -55,6 +55,17 @@ export function mailboxWebAcl(scope: Construct) {
           ] } },
         } },
       },
+      {
+        name: "PublicApiAllMethodsRateLimit", priority: 3, action: { block: {} },
+        visibilityConfig: visibility("PublicApiAllMethodsRateLimit"),
+        statement: { rateBasedStatement: {
+          aggregateKeyType: "IP", limit: 300, evaluationWindowSec: 300,
+          scopeDownStatement: { byteMatchStatement: {
+            fieldToMatch: { uriPath: {} }, positionalConstraint: "STARTS_WITH", searchString: "/api/",
+            textTransformations: [{ priority: 0, type: "URL_DECODE" }, { priority: 1, type: "NORMALIZE_PATH" }],
+          } },
+        } },
+      },
     ],
   });
 }

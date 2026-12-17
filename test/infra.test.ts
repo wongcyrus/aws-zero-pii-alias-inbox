@@ -14,7 +14,7 @@ test("CAPTCHA gates the first email-code request and locks the student API to Cl
     const acl = Object.values(template.findResources("AWS::WAFv2::WebACL"))[0]?.Properties;
     assert.equal(acl.Scope, "CLOUDFRONT");
     assert.equal(acl.VisibilityConfig.SampledRequestsEnabled, false);
-    const [emailCode, burst, publicLimit] = acl.Rules;
+    const [emailCode, burst, publicLimit, allMethodsLimit] = acl.Rules;
     assert.deepEqual(emailCode.Action, { Captcha: {} });
     const [landing, request] = emailCode.Statement.OrStatement.Statements;
     assert.equal(landing.ByteMatchStatement.SearchString, "/captcha.html");
@@ -31,6 +31,8 @@ test("CAPTCHA gates the first email-code request and locks the student API to Cl
     assert.equal(routes.ByteMatchStatement.SearchString, "/api/email/start");
     assert.deepEqual(publicLimit.Action, { Block: {} });
     assert.equal(publicLimit.Statement.RateBasedStatement.Limit, 120);
+    assert.deepEqual(allMethodsLimit.Action, { Block: {} });
+    assert.equal(allMethodsLimit.Statement.RateBasedStatement.Limit, 300);
     const cloudFront = Object.values(template.findResources("AWS::CloudFront::Distribution"))[0].Properties.DistributionConfig;
     assert.ok(cloudFront.WebACLId);
     const header = cloudFront.Origins.flatMap(({ OriginCustomHeaders }: { OriginCustomHeaders?: unknown[] }) => OriginCustomHeaders ?? [])
@@ -94,8 +96,17 @@ test("stack gates staff imports with IAM and validates inbound mail before stagi
     AuthorizationType: "AWS_IAM", RouteKey: "POST /staff/allowlist",
   });
   template.hasResourceProperties("AWS::ApiGatewayV2::Route", {
-    AuthorizationType: "AWS_IAM", RouteKey: "POST /staff/allowlist-export",
+    AuthorizationType: "AWS_IAM", RouteKey: "POST /staff/allowlist-export/{system}",
   });
+  const studentPolicy = Object.entries(template.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("StudentApiServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(studentPolicy);
+  const aliasWriteStatements = studentPolicy.Properties.PolicyDocument.Statement.filter((stmt: { Action: string | string[]; Condition?: { "ForAllValues:StringLike"?: { "dynamodb:LeadingKeys"?: string[] } } }) => {
+    const actions = Array.isArray(stmt.Action) ? stmt.Action : [stmt.Action];
+    const keys = stmt.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"] ?? [];
+    return keys.some((k) => k.startsWith("ALIAS#")) && actions.some((a) => /PutItem|UpdateItem|DeleteItem/.test(a));
+  });
+  assert.deepEqual(aliasWriteStatements, [], "StudentApi must never have write access to ALIAS#*");
   const exportPolicy = Object.entries(template.findResources("AWS::IAM::Policy"))
     .find(([id]) => id.startsWith("AllowlistExportServiceRoleDefaultPolicy"))?.[1];
   assert.ok(exportPolicy);
@@ -119,4 +130,106 @@ test("stack gates staff imports with IAM and validates inbound mail before stagi
   assert.ok(Object.values(template.findResources("AWS::Route53::RecordSet")).some(
     ({ Properties }) => Properties.Type === "MX" && Properties.Name === "inbox.example.edu.",
   ));
+});
+
+test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, and isolated from MailProcessor", () => {
+  const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const synth = (emailConcierge: boolean) => Template.fromStack(new MailboxStack(new App(), "ConciergeMailbox", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: emailConcierge ? "both" : "web-only", emailConcierge }),
+  }));
+
+  // Disabled by default
+  const off = synth(false);
+  off.resourceCountIs("AWS::SES::ReceiptRule", 1);
+  const studentOff = Object.entries(off.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("StudentApi"))?.[1];
+  assert.equal(studentOff?.Properties.Environment.Variables.CONCIERGE_ADDRESS, undefined);
+
+  // Enabled opt-in
+  const on = synth(true);
+  on.resourceCountIs("AWS::SES::ReceiptRule", 2);
+  const studentOn = Object.entries(on.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("StudentApi"))?.[1];
+  assert.equal(studentOn?.Properties.Environment.Variables.CONCIERGE_ADDRESS, "helper@inbox.example.edu");
+  on.hasResourceProperties("AWS::SES::ReceiptRule", {
+    Rule: Match.objectLike({
+      Name: "student-mailbox-concierge",
+      Recipients: ["helper@inbox.example.edu"],
+      ScanEnabled: true,
+      TlsPolicy: "Require",
+    }),
+  });
+
+  const conciergePolicy = Object.entries(on.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(conciergePolicy);
+  const statements = conciergePolicy.Properties.PolicyDocument.Statement as Array<{
+    Action: string | string[];
+    Resource: unknown;
+    Condition?: Record<string, Record<string, string | string[]>>;
+  }>;
+
+  // Must scope bedrock:InvokeModel specifically (never bedrock:*)
+  const bedrockStmts = statements.filter((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).some((a) => a.startsWith("bedrock:")));
+  assert.equal(bedrockStmts.length, 1);
+  assert.deepEqual(bedrockStmts[0].Action, "bedrock:InvokeModel");
+  assert.deepEqual(bedrockStmts[0].Resource, [
+    "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-2-lite-v1:0",
+    "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0",
+  ]);
+
+  // Must NEVER write to ALIAS#* or WL#*
+  const forbiddenWrites = statements.filter((s) => {
+    const actions = Array.isArray(s.Action) ? s.Action : [s.Action];
+    const keys = s.Condition?.["ForAllValues:StringLike"]?.["dynamodb:LeadingKeys"] ?? [];
+    const keyList = Array.isArray(keys) ? keys : [keys];
+    return keyList.some((k) => k.startsWith("ALIAS#") || k.startsWith("WL#")) &&
+      actions.some((a) => /PutItem|UpdateItem|DeleteItem/.test(a));
+  });
+  assert.deepEqual(forbiddenWrites, []);
+
+  // MailProcessor must NOT have Bedrock or SES permissions
+  const mailProcPolicy = Object.entries(on.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("MailProcessorServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(mailProcPolicy);
+  const mailProcActions = mailProcPolicy.Properties.PolicyDocument.Statement.flatMap((s: { Action: string | string[] }) => s.Action);
+  assert.equal(mailProcActions.some((a: string) => a.startsWith("bedrock:") || a.startsWith("ses:")), false);
+});
+
+test("deploymentMode supports concierge-only (no WAF/CloudFront/SecretsManager), web-only, and both", () => {
+  const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const { webDomain: _omitted, ...noWebDomain } = raw;
+
+  // concierge-only works without webDomain and strips all web/WAF fixed-cost resources
+  const conciergeOnlyConfig = parseConfig({ ...noWebDomain, deploymentMode: "concierge-only", emailConcierge: true, captchaProtection: true, webPush: true });
+  assert.equal(conciergeOnlyConfig.webPortal, false);
+  assert.equal(conciergeOnlyConfig.emailConcierge, true);
+  assert.equal(conciergeOnlyConfig.captchaProtection, false);
+  assert.equal(conciergeOnlyConfig.webPush, false);
+
+  const conciergeTemplate = Template.fromStack(new MailboxStack(new App(), "ConciergeOnlyStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: conciergeOnlyConfig,
+  }));
+  conciergeTemplate.resourceCountIs("AWS::CloudFront::Distribution", 0);
+  conciergeTemplate.resourceCountIs("AWS::WAFv2::WebACL", 0);
+  conciergeTemplate.resourceCountIs("AWS::CertificateManager::Certificate", 0);
+  conciergeTemplate.resourceCountIs("AWS::SecretsManager::Secret", 0);
+  conciergeTemplate.resourceCountIs("AWS::ApiGatewayV2::Api", 1); // StaffApi only
+  conciergeTemplate.resourceCountIs("AWS::S3::Bucket", 1); // RawStaging only
+  conciergeTemplate.resourceCountIs("AWS::SES::ReceiptRule", 2);
+  conciergeTemplate.hasOutput("DeploymentMode", { Value: "concierge-only" });
+  conciergeTemplate.hasOutput("ConciergeAddress", { Value: "helper@inbox.example.edu" });
+
+  // CLI override (-c mode=concierge-only) works even on a config that has web-only set
+  const overridden = parseConfig({ ...raw, deploymentMode: "web-only", captchaProtection: true }, "concierge-only");
+  assert.equal(overridden.deploymentMode, "concierge-only");
+  assert.equal(overridden.webPortal, false);
+  assert.equal(overridden.emailConcierge, true);
+
+  // Conflicting JSON flags are rejected
+  assert.throws(() => parseConfig({ ...raw, deploymentMode: "web-only", emailConcierge: true }));
+  assert.throws(() => parseConfig({ ...raw, deploymentMode: "both", emailConcierge: false }));
+  assert.throws(() => parseConfig({ ...noWebDomain, deploymentMode: "web-only" }));
 });

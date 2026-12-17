@@ -73,6 +73,33 @@ test("authenticated sender wildcards match only subdomains, and exact or narrowe
   assert.throws(() => parseSenders([{ ...base, domain: "service.*.example.org", label: "Invalid" }]));
   assert.throws(() => parseSenders([{ ...base, domain: "service.example.org", label: "Invalid",
     linkHosts: ["*.example.org"], linkPathPrefixes: ["/signin"] }]));
+  const shared = parseSenders([
+    { ...base, system: "default", domain: "*.example.org", label: "Classroom" },
+    { ...base, system: "warrior", domain: "*.example.org", label: "AWS Warrior" },
+    { ...base, system: "warrior", domain: "cognito.example.net", label: "AWS Warrior" },
+  ]);
+  const sharedMsg = event();
+  sharedMsg.mail.commonHeaders.from = ["noreply@mail.example.org"];
+  assert.equal(admitted(sharedMsg, domain, shared, "default")?.sender.label, "Classroom");
+  assert.equal(admitted(sharedMsg, domain, shared, "warrior")?.sender.label, "AWS Warrior");
+  sharedMsg.mail.commonHeaders.from = ["no-reply@cognito.example.net"];
+  assert.equal(admitted(sharedMsg, domain, shared, "warrior")?.sender.label, "AWS Warrior");
+  assert.equal(admitted(sharedMsg, domain, shared, "default"), undefined);
+  const exactFrom = parseSenders([
+    { ...base, system: "default", domain: "*.example.org", label: "Classroom" },
+    { ...base, system: "warrior", domain: "inbox.example.org", fromAddress: "noreply@inbox.example.org", label: "AWS Warrior" },
+  ]);
+  const fromMsg = event();
+  fromMsg.mail.commonHeaders.from = ["AWS Warrior <noreply@inbox.example.org>"];
+  assert.equal(admitted(fromMsg, domain, exactFrom, "warrior")?.sender.label, "AWS Warrior");
+  fromMsg.mail.commonHeaders.from = ["Other <verify@inbox.example.org>"];
+  assert.equal(admitted(fromMsg, domain, exactFrom, "warrior"), undefined);
+  assert.equal(admitted(fromMsg, domain, exactFrom)?.sender.label, "Classroom");
+  assert.equal(admitted(fromMsg, domain, exactFrom, "default")?.sender.label, "Classroom");
+  assert.throws(() => parseSenders([
+    { ...base, system: "warrior", domain: "*.example.org", label: "Dup 1" },
+    { ...base, system: "warrior", domain: "*.example.org", label: "Dup 2" },
+  ]));
 });
 
 test("extracts only unambiguous codes and links on exact trusted endpoints", () => {
@@ -85,6 +112,22 @@ test("extracts only unambiguous codes and links on exact trusted endpoints", () 
   assert.deepEqual(extractSecrets("Verification code 123456 or verification code 987654.", [
     valid, `${valid}2`,
   ], senders[0]), { code: undefined, link: undefined });
+  assert.deepEqual(extractSecrets("The verification code to your new account is 654321", [], senders[0]),
+    { code: "654321", link: undefined });
+  const cognitoSender = parseSenders([{
+    system: "aws-warrior", domain: "inbox.example.org", label: "AWS Warrior",
+    linkHosts: [], linkPathPrefixes: [], codeLengths: [6, 8], allowTemporaryPassword: true,
+  }])[0];
+  assert.deepEqual(extractSecrets("Your code is 12345678.", [], cognitoSender),
+    { code: "12345678", link: undefined });
+  assert.deepEqual(extractSecrets("12345678 is your sign-in code.", [], cognitoSender),
+    { code: "12345678", link: undefined });
+  assert.deepEqual(extractSecrets("Your authentication code is 12345678", [], cognitoSender),
+    { code: "12345678", link: undefined });
+  assert.deepEqual(extractSecrets("Your confirmation code is 654321", [], cognitoSender),
+    { code: "654321", link: undefined });
+  assert.deepEqual(extractSecrets("Your username is user@inbox.example.edu and temporary password is WarriorPass99.", [], cognitoSender),
+    { code: "WarriorPass99", link: undefined });
   assert.deepEqual(extractSecrets(`Continue [${valid}]Help [https://unapproved.example/help]`, [valid], senders[0]),
     { code: undefined, link: valid });
 });

@@ -2,17 +2,19 @@
 
 ![AWS SES Alias Inbox logo](web/logo.svg)
 
-A receive-only, passkey-protected inbox built on Amazon Simple Email Service (Amazon SES). Use a stable random alias with outside services instead of giving them your usual email address. The inbox displays approved verification emails for up to 15 minutes; the alias stays the same.
+A receive-only, passkey-protected inbox built on Amazon Simple Email Service (Amazon SES) with admin-managed per-system aliases, two-phase alias rotation, encrypted offline disaster recovery, and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents SDK** and **Amazon Bedrock (Amazon Nova 2 Lite)**. Use a distinct random alias with each outside service instead of giving them your usual email address. The inbox displays approved verification emails for up to 15 minutes; aliases are centrally managed and rotated without breaking passkeys.
 
-Amazon SES receives mail sent to an alias and sends invitations, sign-in codes, and alias copies to approved addresses. The inbox itself does not let users send or reply to email.
+Amazon SES receives mail sent to an alias and sends invitations, sign-in codes, rotation notices, and alias copies to approved addresses. When `emailConcierge: true` is enabled, users can also email the deployment's assistant address (default `helper@<mailDomain>`) directly from their school inbox to retrieve their aliases or recent verification codes without logging into the web portal—while never storing their real email address.
 
 Enrollment is administrator-managed: administrators import approved email addresses and invite users. The system processes those addresses during upload and verification, but the application database stores a KMS-generated HMAC instead of the address.
 
 **Need to match an alias to an invited address?** Follow [Get the email mapping (admin only)](#get-the-email-mapping-admin-only).
 
-**Want to see how it works?** See the [AWS architecture and flow diagrams](docs/architecture.md) for deployment, invitations, sign-in, roster export, and mail expiry.
+**Want to see how it works?** See the [AWS architecture and flow diagrams](docs/architecture.md) for deployment, invitations, sign-in, roster export, mail expiry, and the Zero-PII AI Email Concierge.
 
-**Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, and the WAF pricing change.
+**Looking for the technical deep dive?** Read the [AWS technical blog post](docs/aws-tech-blog.md) (inspired by [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)).
+
+**Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, Bedrock concierge estimates, and the WAF pricing change.
 
 ## Run locally
 
@@ -33,12 +35,30 @@ Run `npm run test:browser` for a headless Chrome integration test. Install Googl
 
 Keep real domain names, hosted zone IDs, and approved sender domains in the ignored `mailbox.config.json` or `config/private/`. Only commit the placeholder example. CDK templates, diffs, and deployment outputs can contain these details; keep them local and out of shared logs, issues, and pull requests.
 
+### Deployment modes & required settings
+
+Choose which user interface(s) to deploy using `deploymentMode` in `mailbox.config.json` or the CLI parameter (`--mode` on quick setup, `-c mode=...` on CDK):
+
+| `deploymentMode` | Provisioned user interface(s) | Required config settings | Fixed monthly baseline (Zero Free Tier) |
+| :--- | :--- | :--- | ---: |
+| `concierge-only` | **AI Email Concierge only** (omits CloudFront, WAF, ACM, `WebAssets` S3, `StudentApi`, Secrets Manager, Web Push) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders` (`webDomain` optional) | **$1.80 / mo** |
+| `web-only` | **Web Portal only** (passkeys, optional Email OTP, WAF, CloudFront) | All core settings above **+ `webDomain`** | **$9.10–$9.40 / mo** |
+| `both` | **Web Portal + AI Email Concierge** (pre-login page dynamically displays the concierge address) | All core settings above **+ `webDomain`** | **$9.20–$9.50 / mo** |
+
+**Prerequisites:**
+- Deploy in `us-east-1` with an existing public Route 53 hosted zone delegated for `zoneName`.
+- Amazon SES production sending access in `us-east-1` (sandbox restricts outbound replies/invitations to verified addresses).
+- For `concierge-only` or `both`: Amazon Bedrock access to `conciergeModelId` (default `us.amazon.nova-2-lite-v1:0`) in `us-east-1` and `schoolDomains` with valid SPF records (`DMARC p=none` / `GRAY` is supported).
+
 ### Quick setup: provide only your domain
 
 With Node.js 22+, AWS CLI v2, `npm ci` already run, and an authenticated deployment profile, run:
 
 ```sh
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu
+# Or choose a specific deployment mode:
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both
 ```
 
 In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://mailbox.example.edu` with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`.
@@ -60,6 +80,8 @@ The default invitation domain is exactly `example.edu`, and the only approved in
    npx cdk synth --strict -c config=mailbox.config.json
    npx cdk diff -c config=mailbox.config.json
    npx cdk deploy -c config=mailbox.config.json
+   # Optional: override deployment mode from CLI (concierge-only | web-only | both)
+   npx cdk deploy -c config=mailbox.config.json -c mode=concierge-only
    ```
 
 4. If you did not specify an existing active rule set, check again that the Region has no active mail setup before activating the newly created one:
@@ -74,6 +96,17 @@ The default invitation domain is exactly `example.edu`, and the only approved in
 An approved sender profile matches an authenticated From domain and requires SES DMARC, spam, and virus checks to pass. A sender pattern like `*.example.org` matches subdomains, not `example.org` itself. Use wildcards only when you trust all matching senders. An exact match wins over a wildcard; otherwise, the most specific wildcard wins. For links, specify exact HTTPS hosts and paths; a path ending in `/` permits that subtree. Choose only dedicated authentication endpoints, not general redirect or link-tracking endpoints. Codes must be accompanied by a verification, sign-in, or similar label. Unsupported templates are discarded rather than displayed as raw email.
 
 When a message contains a supported code or link, the inbox displays its original subject and plain-text body for up to 15 minutes. If an email only has an HTML body, the parser converts it to plain text. Formatting and images are not displayed, and no remote images or attachments are loaded. Long text is clipped, and any personal details included by the sender can be visible in that text. Only an extracted link that passes the sender's allowlist is clickable.
+
+### Optional Zero-PII AI Email Concierge
+
+Set `"emailConcierge": true` in your private `mailbox.config.json` and redeploy to enable a zero-login conversational email assistant built with **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock (Amazon Nova 2 Lite, `us.amazon.nova-2-lite-v1:0`)**.
+
+- **Dynamic pre-login UI:** When enabled, `GET /api/config` exposes the deployment's `conciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, default `helper@<mailDomain>`) and the sign-in page automatically renders a **Prefer not to sign in? Use Email Assistant** card with Copy and Compose buttons—no hardcoded domains in `web/`.
+- **Anti-spoofing & loop protection:** A lightweight 18 KB `ConciergeAdmission` Lambda requires `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, `virusVerdict === "PASS"`, exact `schoolDomains` match, strict `Return-Path === From` envelope alignment (with enterprise BATV normalization), and rejects `Auto-Submitted` / `Precedence` loop headers—working cleanly even when institutional domains publish `DMARC p=none` (`dmarcVerdict: GRAY`). Replies go strictly to the verified `From` address (`Reply-To` is ignored).
+- **Zero-PII & prompt-injection isolation:** The sender's school email exists only in Lambda RAM to compute `WL#v1#HMAC_KMS(fromEmail)` → opaque `account.id`, is scrubbed from subject/body before calling Strands, and staged raw MIME in S3 is deleted in `finally`. Server-bound read-only Zod tools (`list_my_aliases`, `get_recent_messages`, `get_service_help`) bind `account.id` in closure and never accept user identifiers from the model. Allowlisted `pending` accounts auto-activate on their first authenticated email.
+- **Rate & token limits (with `$0` non-LLM fallbacks):** Tunable via `conciergeLimits` in `mailbox.config.json`:
+  - Per-user & global request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) — sends a helpful `$0` non-LLM rate-limit reminder (capped at 1 per 10 minutes per user) with the web portal link; unknown/disabled senders are silently dropped.
+  - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 384`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
 
 ### Optional browser notifications
 
@@ -105,10 +138,22 @@ example.student@students.example.edu
 ```
 
 ```sh
-npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT'
-npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --invite
-npm run import-allowlist -- selected-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --resend-invite
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app --invite
+npm run import-allowlist -- selected-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app --resend-invite
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app --rotate --grace-days 7 --notify
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --system classroom-app --cutover
 npm run import-allowlist -- leaving-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --revoke
+```
+
+### Offline encrypted backup and cross-account DR
+
+Durable account state (`Accounts` table + `mailbox.config.json`) can be backed up offline with AES-256-GCM + `scrypt` (excluding the disposable 15-minute mailbox) and restored to the same account or re-keyed into a new AWS account:
+
+```sh
+npm run backup-state -- --mappings outputs/class-map.csv
+npm run restore-state -- backups/state-TIMESTAMP.bak.enc
+npm run restore-state -- backups/state-TIMESTAMP.bak.enc --mappings outputs/class-map.csv --apply
 ```
 
 CSV uploads reserve aliases and are idempotent. They report status by row without exposing aliases or listing students. Use `--invite` to reserve the batch first, then send seven-day enrollment invitations to students who haven't activated their mailbox. The API allows one invitation per school domain every ten seconds across all batches. The CLI waits on the teacher's computer between single-recipient requests; AWS Lambda processes each request and Amazon SES sends the email. Keep the command running until it finishes. If interrupted, rerun `--invite`: it skips students with a current invitation attempt. If delivery could not be confirmed or a student needs another copy before expiry, use `--resend-invite` on a CSV containing only those students. The school can still delay or quarantine mail, so test a small batch first.

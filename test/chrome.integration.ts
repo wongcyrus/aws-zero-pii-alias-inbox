@@ -99,8 +99,8 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   const roster = join(directory, "roster.csv");
   await writeFile(roster, `email\n${email}\n`, { mode: 0o600 });
   const addresses = (await readRoster(roster)).map(({ address }) => address);
-  const operate = async (action: string) => {
-    const result = await admin(request("/staff/allowlist", JSON.stringify({ action, addresses })));
+  const operate = async (action: string, extra: Record<string, unknown> = {}) => {
+    const result = await admin(request("/staff/allowlist", JSON.stringify({ action, addresses, ...extra })));
     assert.equal(result.statusCode, 200);
     return JSON.parse(result.body!).results[0];
   };
@@ -337,6 +337,30 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   clock.mock.restore();
   t.diagnostic("SES-event admission, extraction of code and link, raw deletion and 15-minute inbox expiry passed");
 
+  // Admin initiates a 7-day graceful rotation: portal displays both new & retiring addresses
+  const rotated = await operate("rotate", { system: "default", graceDays: 7 });
+  assert.equal(rotated.status, "rotated");
+  assert.ok(rotated.expiresAt);
+  await chrome.wait("rotation banner displays both new and previous aliases",
+    `${visible("#alias-list .system-row-rotating")} && document.querySelector('#alias-list').textContent.includes(${JSON.stringify(alias)})`);
+  const rotatedAlias = await chrome.evaluate<string>("document.querySelector('#alias-list .alias-inline .alias-value').textContent");
+  assert.notEqual(rotatedAlias, alias);
+  assert.deepEqual(await admit(event), { disposition: "CONTINUE" });
+  const rotatedExport = await exporter(request("/staff/allowlist-export/default", JSON.stringify({ addresses })));
+  assert.equal(rotatedExport.statusCode, 200);
+  assert.deepEqual(JSON.parse(rotatedExport.body!).results, [{ row: 1, status: "active", alias: rotatedAlias, rotatingAlias: alias }]);
+
+  // Admin ends grace window early via cutover -> old alias rejected, new alias active
+  assert.equal((await operate("cutover", { system: "default" })).status, "cutover");
+  await chrome.wait("cutover hides the retiring alias and restores single-alias view",
+    `${visible("#alias-single")} && document.querySelector('#alias').textContent === ${JSON.stringify(rotatedAlias)}`);
+  assert.deepEqual(await admit(event), { disposition: "STOP_RULE" });
+  const newAliasEvent = structuredClone(event);
+  newAliasEvent.Records[0].ses.mail.destination = [rotatedAlias];
+  newAliasEvent.Records[0].ses.receipt.recipients = [rotatedAlias];
+  assert.deepEqual(await admit(newAliasEvent), { disposition: "CONTINUE" });
+  t.diagnostic("Two-phase alias rotation, dual-active portal banner, system-scoped export, and cutover passed");
+
   await chrome.click("#sign-out");
   await chrome.wait("sign out before printed recovery", visible("#signed-out"));
   await chrome.click("#recovery-disclosure summary");
@@ -345,10 +369,10 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   assert.equal(await chrome.evaluate("document.querySelector('#code').type"), "text");
   await chrome.click("#code-form button[type='submit']");
   await chrome.wait("printed code enrolls a replacement passkey", visible("#recovery"));
-  assert.equal(await chrome.evaluate("document.querySelector('#alias').textContent"), alias);
+  assert.equal(await chrome.evaluate("document.querySelector('#alias').textContent"), rotatedAlias);
   assert.notEqual(await chrome.evaluate("document.querySelector('#recovery-value').textContent"), recovery);
   assert.equal((await operate("revoke")).status, "revoked");
   await chrome.wait("revocation invalidates the signed-in browser", visible("#signed-out"));
-  assert.deepEqual(await admit(event), { disposition: "STOP_RULE" });
+  assert.deepEqual(await admit(newAliasEvent), { disposition: "STOP_RULE" });
   t.diagnostic("Printed recovery and revocation of the active browser session and inbound mail passed");
 });

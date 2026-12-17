@@ -82,6 +82,20 @@
           </details>
         </section>
 
+        <section id="email-concierge" class="card card-subtle stack-sm" aria-labelledby="concierge-heading" hidden>
+          <div class="stack-xs">
+            <h2 id="concierge-heading">Prefer not to sign in? Use Email Assistant</h2>
+            <p class="hint">Send an email from your school inbox to check your aliases or recent verification codes — no login needed, and your school email is never stored.</p>
+          </div>
+          <div class="alias-bar">
+            <p id="concierge-address" class="alias-value"></p>
+            <div class="actions">
+              <button id="copy-concierge" class="btn btn-secondary btn-sm" type="button">Copy address</button>
+              <a id="mailto-concierge" class="btn btn-primary btn-sm" href="#">Compose email</a>
+            </div>
+          </div>
+        </section>
+
         <section class="card card-subtle stack-xs" aria-labelledby="new-user-heading">
           <h2 id="new-user-heading">First time here?</h2>
           <p class="hint">Open your invitation email to set up a passkey. If your link has expired, ask your administrator for a new invitation.</p>
@@ -159,15 +173,16 @@
           </div>
         </section>
 
-        <section class="card alias-card stack-xs" aria-labelledby="alias-heading">
+        <section class="card alias-card stack-sm" aria-labelledby="alias-heading">
           <div class="stack-xs">
             <h2 id="alias-heading">Your alias address</h2>
-            <p class="hint">Give this address to outside services instead of your usual email.</p>
+            <p id="alias-subtitle" class="hint">Give this address to outside services instead of your usual email.</p>
           </div>
-          <div class="alias-bar">
+          <div id="alias-single" class="alias-bar">
             <p id="alias" class="alias-value"></p>
             <button id="copy-address" class="btn btn-primary btn-sm" type="button">Copy address</button>
           </div>
+          <div id="alias-list" class="system-list" hidden></div>
         </section>
 
         <section id="verification-emails" class="card stack-sm" aria-labelledby="verification-emails-title">
@@ -178,6 +193,7 @@
             </div>
             <button id="refresh-inbox" class="btn btn-secondary btn-sm" type="button">Refresh</button>
           </div>
+          <div id="system-filters" class="filter-bar" role="group" aria-label="Filter messages by system" hidden></div>
           <div id="empty" class="empty-state">
             <p class="empty-title">No new verification messages</p>
             <p class="hint">Incoming messages appear here automatically every few seconds.</p>
@@ -219,7 +235,7 @@
 
           <details id="alias-copy-settings" class="settings-item">
             <summary>
-              <span class="settings-label">Email me my alias</span>
+              <span id="alias-copy-label" class="settings-label">Email me my alias</span>
             </summary>
             <div class="settings-body">
               <form id="address-copy" class="form-stack" aria-label="Email a copy of your alias">

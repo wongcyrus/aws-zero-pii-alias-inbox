@@ -5,10 +5,13 @@
 - [Passkey and email code sign-in](#passkey-and-email-code-sign-in)
 - [Admin-only roster export](#admin-only-roster-export)
 - [Inbound mail and expiry](#inbound-mail-and-expiry)
+- [Zero-PII AI Email Concierge (opt-in)](#zero-pii-ai-email-concierge-opt-in)
 
 ## AWS architecture
 
-The site, staff API, and inbound email have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
+The site, staff API, inbound verification email, and opt-in AI Email Concierge have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
+
+Use `deploymentMode` (`"concierge-only"`, `"web-only"`, or `"both"`, or CLI override `-c mode=...`) to deploy only the planes you need: `concierge-only` omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, Secrets Manager, and Web Push completely (cutting fixed baseline cost to `$1.80/month` with zero Free Tier).
 
 ```mermaid
 flowchart LR
@@ -16,12 +19,12 @@ flowchart LR
     DNS["Route 53<br/>Site records and mail MX"] -.-> CDN
     TLS["ACM certificate"] -.-> CDN
     CDN -->|"Static site through origin access control"| Site["Private S3 web assets"]
-    CDN -->|"/api/*"| API["API Gateway HTTP API"]
+    CDN -->|"/api/*"| API["Student HTTP API Gateway"]
     Secret["Secrets Manager<br/>Shared origin proof"] -.-> CDN
     Secret -.-> Student
-    Staff["Staff or roster admin CLI"] -->|"IAM-signed /staff requests"| API
+    Staff["Staff or roster admin CLI"] -->|"IAM-signed /staff requests"| StaffAPI["Staff HTTP API Gateway"]
     API -->|"Student routes"| Student["Student Lambda"]
-    API -->|"Separate IAM routes"| Admin["Import and export Lambdas"]
+    StaffAPI -->|"Separate IAM routes"| Admin["Import and export Lambdas"]
     Student --> State["DynamoDB<br/>Accounts and auth state"]
     Admin --> State
     Student --> KMS["KMS HMAC key"]
@@ -29,11 +32,19 @@ flowchart LR
     Admin -->|"Import Lambda only: invitations"| Sending["SES sending"]
     Student -->|"Codes and alias copies"| Sending
     Sending --> School["School inbox"]
-    Sender["Supported outside service"] -->|"SMTP to the alias"| Receiving["SES receiving"]
+    Sender["Supported outside service"] -->|"SMTP to per-system alias"| Receiving["SES receiving"]
     DNS -.-> Receiving
-    Receiving --> Pipeline["Admission and processing Lambdas<br/>Private S3 mail staging"]
-    Pipeline --> Messages["DynamoDB<br/>Short-lived messages"]
+    Receiving --> Pipeline["MailAdmission & MailProcessor Lambdas<br/>Private S3 mail staging"]
+    Pipeline --> Messages["DynamoDB<br/>Short-lived messages (15m)"]
     Student -->|"Read account inbox"| Messages
+    School -->|"Optional: email helper@..."| ConciergeRule["SES concierge receipt rule"]
+    ConciergeRule --> ConciergeGate["ConciergeAdmission Lambda<br/>SPF + aligned envelope + loop guard"]
+    ConciergeGate --> Concierge["ConciergeProcessor Lambda<br/>Strands Agents SDK + rate/token limits"]
+    Concierge --> KMS
+    Concierge --> State
+    Concierge --> Messages
+    Concierge --> Bedrock["Amazon Bedrock<br/>Amazon Nova 2 Lite (zero PII)"]
+    Concierge -->|"Threaded reply to verified From"| Sending
 ```
 
 In the WAF-enabled configuration, CloudFront adds the shared origin proof on requests to API Gateway. The student Lambda requires it, so callers cannot bypass WAF by using the direct student API. The staff routes instead use IAM and grant separate permissions for import and export.
@@ -122,4 +133,30 @@ flowchart TD
     Schedule["EventBridge every five minutes"] --> Cleanup["Cleanup Lambda removes expired items<br/>and orphaned raw mail"]
 ```
 
-For accepted verification email, the inbox displays the subject and a bounded plain-text body, not the raw MIME, rendered HTML, or attachments. Only approved extracted links are clickable. The API enforces the 15-minute cutoff even if physical deletion has not run yet. DynamoDB TTL and the S3 lifecycle policy provide fallback cleanup.
+For accepted verification email, the inbox displays the subject and a bounded plain-text body (converted via `mailparser` and `html-to-text`), not the raw MIME, rendered HTML, or attachments. Only approved extracted links are clickable. The API enforces the 15-minute cutoff even if physical deletion has not run yet. DynamoDB TTL and the S3 lifecycle policy provide fallback cleanup.
+
+## Zero-PII AI Email Concierge (opt-in)
+
+When `emailConcierge: true` is configured, students can email the deployment's assistant address (default `helper@<mailDomain>`) directly from their institutional inbox without logging into the web portal. Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), the concierge adapts that SES + Strands Agents pattern for strict Zero-PII privacy and hard rate/token budgets:
+
+```mermaid
+flowchart TD
+    School["Student school inbox"] -->|"SMTP to helper@inbox.example.edu"| SES["SES concierge receipt rule<br/>TLS + spam/virus scan"]
+    SES --> Admit{"ConciergeAdmission Lambda (18 KB)<br/>SPF=PASS, DKIM!=FAIL, schoolDomains,<br/>aligned Return-Path==From, no loop headers?"}
+    Admit -->|"No"| Stop["STOP_RULE before S3 staging"]
+    Admit -->|"Yes"| Stage["Stage raw MIME in private S3"]
+    Stage --> Proc["ConciergeProcessor Lambda<br/>KMS HMAC in RAM -> opaque account.id"]
+    Proc --> Allow{"Allowlisted & not disabled?"}
+    Allow -->|"No"| Drop["Delete S3 & ignore (no enumeration)"]
+    Allow -->|"Yes"| Rate{"Within cooldown, hourly, daily<br/>and global rate limits?"}
+    Rate -->|"No"| Notice["Send $0 non-LLM rate-limit notice<br/>(max 1 per 10 min) + delete S3"]
+    Rate -->|"Yes"| Budget{"Within per-user & global<br/>daily LLM token budget?"}
+    Budget -->|"No"| Fallback["Send $0 deterministic alias & code<br/>summary + delete S3"]
+    Budget -->|"Yes"| Agent["Strands Agents SDK + Amazon Nova 2 Lite<br/>Server-bound Zod tools + InvokeLimits<br/>(email scrubbed, zero PII sent)"]
+    Agent --> Record["Record exact token usage in EphemeralAuth<br/>Send threaded reply strictly to verified From"]
+    Record --> Delete["Delete staged raw MIME in finally"]
+```
+
+- **Zero PII at rest or in Bedrock:** The verified `From` address exists only in Lambda RAM for KMS HMAC lookup and the SES reply destination (`Reply-To` is ignored). Occurrences of the email address are scrubbed from subject/body before calling Strands, and `printer: false` prevents logging sensitive contents.
+- **First-email activation:** An allowlisted `pending` account is atomically activated (`pending → active`) on its first authenticated school email so users can use their aliases without ever visiting the web portal.
+- **Least-privilege IAM:** `ConciergeAdmission` has zero data permissions; `ConciergeProcessor` is isolated from `MailProcessor` and scoped to `bedrock:InvokeModel` on only the configured inference profile and foundation model ARNs.

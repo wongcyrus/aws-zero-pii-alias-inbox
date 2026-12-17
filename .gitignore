@@ -8,6 +8,8 @@ cdk.out*/
 cdk-outputs*.json
 outputs.json
 /outputs/
+/backups/
+*.bak.enc
 
 # Local credentials, student imports, and raw mail
 .env
@@ -38,5 +40,6 @@ node_modules/
 .idea/
 *.swp
 *~
+.~lock.*#
 .DS_Store
 Thumbs.db

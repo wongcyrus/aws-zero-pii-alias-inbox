@@ -3,7 +3,7 @@ import { resolveNs } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { parseConfig } from "../infra/mailbox-stack.js";
+import { isDeploymentMode, parseConfig, type DeploymentMode } from "../infra/mailbox-stack.js";
 
 const region = "us-east-1";
 const stack = "StudentMailbox";
@@ -25,21 +25,36 @@ export function selectZone(domain: string, zones: Zone[]) {
   return zone.Id.replace(/^\/hostedzone\//, "");
 }
 
-export function quickstartConfig(domain: string, zoneId: string) {
+export function quickstartConfig(domain: string, zoneId: string, mode: DeploymentMode = "web-only") {
   const mailDomain = `inbox.${domain}`;
+  const webPortal = mode !== "concierge-only";
   return parseConfig({
-    zoneId, zoneName: domain, webDomain: `mailbox.${domain}`, mailDomain,
+    zoneId,
+    zoneName: domain,
+    deploymentMode: mode,
+    ...(webPortal ? { webDomain: `mailbox.${domain}` } : {}),
+    mailDomain,
     schoolDomains: [domain],
     senders: [{ domain: mailDomain, label: "Alias Inbox test", codeLength: 6, linkHosts: [], linkPathPrefixes: [] }],
-    captchaProtection: true, manageSenderDmarc: true,
+    captchaProtection: webPortal,
+    manageSenderDmarc: true,
+    emailConcierge: mode !== "web-only",
   });
 }
 
-export function assertReceiptSet(set: ReceiptRules, mailDomain: string, mustExist: boolean) {
+export function assertReceiptSet(set: ReceiptRules, mailDomain: string, mustExist: boolean, conciergeAddress?: string) {
   if (!set.Metadata && !mustExist) return;
-  const [rule, ...others] = set.Rules ?? [];
-  if (set.Metadata?.Name !== ruleSet || others.length || rule?.Name !== "student-mailbox-inbound" ||
-      !rule.Enabled || !isDeepStrictEqual(rule.Recipients, [mailDomain])) {
+  const rules = set.Rules ?? [];
+  const expectedCount = conciergeAddress ? 2 : 1;
+  const inbound = rules[0];
+  const concierge = rules[1];
+  const validInbound = inbound?.Name === "student-mailbox-inbound" &&
+    inbound.Enabled && isDeepStrictEqual(inbound.Recipients, [mailDomain]);
+  const validConcierge = !conciergeAddress || (
+    concierge?.Name === "student-mailbox-concierge" &&
+    concierge.Enabled && isDeepStrictEqual(concierge.Recipients, [conciergeAddress])
+  );
+  if (set.Metadata?.Name !== ruleSet || rules.length !== expectedCount || !validInbound || !validConcierge) {
     throw new Error("The SES receipt rule set is not dedicated to this inbox. Use the advanced deployment instructions.");
   }
 }
@@ -61,12 +76,13 @@ function describeStack(name: string) {
   }
 }
 
-async function deploy(domain: string) {
+async function deploy(domain: string, mode: DeploymentMode = "web-only") {
   const { Account: account } = aws<{ Account: string }>("sts", "get-caller-identity");
   if (!/^\d{12}$/.test(account)) throw new Error("AWS did not return a valid account ID.");
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
-  const config = quickstartConfig(domain, zoneId);
+  const config = quickstartConfig(domain, zoneId, mode);
+  const conciergeAddress = config.emailConcierge ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
   const { DelegationSet } = aws<{ DelegationSet: { NameServers: string[] } }>("route53", "get-hosted-zone", "--id", zoneId);
   const publicServers = await resolveNs(domain).catch(() => []);
   if (!isDeepStrictEqual(publicServers.map(dnsName).sort(), DelegationSet.NameServers.map(dnsName).sort())) {
@@ -83,13 +99,16 @@ async function deploy(domain: string) {
   const describeRules = () => aws<ReceiptRules>("ses", "describe-receipt-rule-set", "--rule-set-name", ruleSet);
   if (prior) {
     const url = prior.Outputs?.find(({ OutputKey }) => OutputKey === "StudentUrl")?.OutputValue;
-    if (url !== `https://${config.webDomain}` || !saved) {
+    const deployedMode = prior.Outputs?.find(({ OutputKey }) => OutputKey === "DeploymentMode")?.OutputValue;
+    const expectedUrl = config.webPortal && config.webDomain ? `https://${config.webDomain}` : undefined;
+    if (url !== expectedUrl || (deployedMode && deployedMode !== config.deploymentMode) || !saved) {
       throw new Error("An existing stack is not managed by this quick setup. Use its original deployment configuration.");
     }
   } else {
     const { ResourceRecordSets } = aws<{ ResourceRecordSets: { Name: string }[] }>(
       "route53", "list-resource-record-sets", "--hosted-zone-id", zoneId);
-    if (ResourceRecordSets.some(({ Name }) => [config.webDomain, config.mailDomain].some((host) =>
+    const hosts = [config.mailDomain, ...(config.webPortal && config.webDomain ? [config.webDomain] : [])];
+    if (ResourceRecordSets.some(({ Name }) => hosts.some((host) =>
       dnsName(Name) === host || dnsName(Name).endsWith(`.${host}`)))) {
       throw new Error("The default mailbox subdomains already have DNS records. Use the advanced deployment instructions.");
     }
@@ -103,7 +122,7 @@ async function deploy(domain: string) {
   if (!prior && current.Metadata) {
     throw new Error("SES already has an active receipt rule set. Use the advanced deployment instructions to preserve mail delivery.");
   }
-  assertReceiptSet(current, config.mailDomain, false);
+  assertReceiptSet(current, config.mailDomain, false, conciergeAddress);
 
   if (!prior) {
     process.umask(0o077);
@@ -119,26 +138,45 @@ async function deploy(domain: string) {
       "--outputs-file", `${dir}/${account}-outputs.json`]);
   }
 
-  assertReceiptSet(describeRules(), config.mailDomain, true);
+  assertReceiptSet(describeRules(), config.mailDomain, true, conciergeAddress);
   const beforeActivation = active();
-  assertReceiptSet(beforeActivation, config.mailDomain, false);
+  assertReceiptSet(beforeActivation, config.mailDomain, false, conciergeAddress);
   if (!beforeActivation.Metadata) {
     aws("ses", "set-active-receipt-rule-set", "--rule-set-name", ruleSet);
   }
-  assertReceiptSet(active(), config.mailDomain, true);
-  console.log(`Deployed https://${config.webDomain} and verified the dedicated SES receipt rule set is active.`);
+  assertReceiptSet(active(), config.mailDomain, true, conciergeAddress);
+  const targetSummary = config.webPortal && config.webDomain
+    ? (conciergeAddress ? `https://${config.webDomain} and ${conciergeAddress}` : `https://${config.webDomain}`)
+    : `${conciergeAddress}`;
+  console.log(`Deployed (${config.deploymentMode}) ${targetSummary} and verified the dedicated SES receipt rule set is active.`);
   console.log("Wait for SES DKIM and DNS propagation before testing mail. Production sending access is subject to AWS approval.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const domain = process.argv[2]?.toLowerCase().replace(/\.$/, "");
-  if (process.argv.length !== 3 || !domain) {
-    console.error("Usage: npm run deploy:mailbox -- example.edu");
+  const args = process.argv.slice(2);
+  let mode: DeploymentMode = "web-only";
+  const positional: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === "--mode") {
+      const value = args[++i];
+      if (!isDeploymentMode(value)) {
+        console.error("Invalid --mode value. Use: web-only | concierge-only | both");
+        process.exitCode = 1;
+        process.exit();
+      }
+      mode = value;
+    } else {
+      positional.push(args[i]);
+    }
+  }
+  const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
+  if (positional.length !== 1 || !domain) {
+    console.error("Usage: npm run deploy:mailbox -- example.edu [--mode web-only|concierge-only|both]");
     process.exitCode = 1;
   } else {
     try {
-      quickstartConfig(domain, "ZEXAMPLE");
-      await deploy(domain);
+      quickstartConfig(domain, "ZEXAMPLE", mode);
+      await deploy(domain, mode);
     } catch (error) {
       console.error(error instanceof Error && !("stderr" in error) && !("status" in error)
         ? error.message : "Deployment command failed. Check your AWS credentials, permissions, and the CDK terminal output.");

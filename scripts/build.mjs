@@ -3,7 +3,7 @@ import { build } from "esbuild";
 
 await mkdir("dist/web", { recursive: true });
 await Promise.all([
-  ...["admin", "export-allowlist", "student", "inbound", "cleanup", "push-worker"].map((entry) => build({
+  ...["admin", "export-allowlist", "student", "inbound", "concierge-admit", "concierge", "cleanup", "push-worker"].map((entry) => build({
     entryPoints: [`src/${entry}.ts`], outfile: `dist/${entry}/index.js`,
     platform: "node", target: "node22", format: "cjs", bundle: true, logLevel: "warning",
   })),
