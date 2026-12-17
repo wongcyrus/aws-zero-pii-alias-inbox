@@ -15,13 +15,16 @@ import type { Construct } from "constructs";
 import { isDnsName, parseSenders, parseSystems } from "../src/policy.js";
 import type { Sender, System } from "../src/policy.js";
 import {
-  bedrockResourceArns,
+  bedrockResourceArnsForModels,
   defaultConciergeLocalPart,
-  defaultConciergeModelId,
+  defaultConciergeModelMode,
   isBedrockModelId,
   isConciergeLocalPart,
+  isConciergeModelMode,
   parseConciergeLimits,
+  resolveConciergeModels,
   type ConciergeLimits,
+  type ConciergeModelMode,
 } from "../src/concierge-policy.js";
 import { edgeOriginHeader } from "../src/edge-origin.js";
 import { captchaPagePath, mailboxWebAcl } from "./web-protection.js";
@@ -53,18 +56,26 @@ export type MailboxConfig = {
   webPush: boolean;
   emailConcierge: boolean;
   conciergeLocalPart: string;
+  conciergeModelMode: ConciergeModelMode;
   conciergeModelId: string;
+  conciergeFallbackModelId?: string;
   conciergeLimits: ConciergeLimits;
 };
 
-export function parseConfig(value: unknown, modeOverride?: unknown): MailboxConfig {
+export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOverride?: unknown): MailboxConfig {
   if (!value || typeof value !== "object") throw new Error("Expected mailbox configuration object");
   const c = value as Partial<MailboxConfig>;
   if (modeOverride !== undefined && !isDeploymentMode(modeOverride)) {
     throw new Error("Invalid deployment mode; expected 'both', 'web-only', or 'concierge-only'");
   }
+  if (modelModeOverride !== undefined && !isConciergeModelMode(modelModeOverride)) {
+    throw new Error("Invalid concierge model mode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
+  }
   if (c.deploymentMode !== undefined && !isDeploymentMode(c.deploymentMode)) {
     throw new Error("Invalid deploymentMode; expected 'both', 'web-only', or 'concierge-only'");
+  }
+  if (c.conciergeModelMode !== undefined && !isConciergeModelMode(c.conciergeModelMode)) {
+    throw new Error("Invalid conciergeModelMode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
   }
   if (c.emailConcierge !== undefined && typeof c.emailConcierge !== "boolean") {
     throw new Error("Invalid emailConcierge setting");
@@ -100,12 +111,19 @@ export function parseConfig(value: unknown, modeOverride?: unknown): MailboxConf
       (c.webPush !== undefined && typeof c.webPush !== "boolean") ||
       (c.manageSenderDmarc !== undefined && typeof c.manageSenderDmarc !== "boolean") ||
       (c.conciergeLocalPart !== undefined && !isConciergeLocalPart(c.conciergeLocalPart)) ||
-      (c.conciergeModelId !== undefined && !isBedrockModelId(c.conciergeModelId))) {
+      (c.conciergeModelId !== undefined && !isBedrockModelId(c.conciergeModelId)) ||
+      (c.conciergeFallbackModelId !== undefined && !isBedrockModelId(c.conciergeFallbackModelId))) {
     throw new Error("Invalid mailbox domains, hosted zone, SES rule set or feature setting");
   }
   const senders = parseSenders(c.senders);
   const systems = parseSystems(c.systems, senders);
   const conciergeLimits = parseConciergeLimits(c.conciergeLimits);
+  const conciergeModelMode: ConciergeModelMode = modelModeOverride
+    ?? c.conciergeModelMode
+    ?? defaultConciergeModelMode;
+  const resolvedModels = modelModeOverride !== undefined
+    ? resolveConciergeModels(conciergeModelMode)
+    : resolveConciergeModels(conciergeModelMode, c.conciergeModelId, c.conciergeFallbackModelId);
   return {
     ...c, senders, systems,
     deploymentMode,
@@ -117,7 +135,9 @@ export function parseConfig(value: unknown, modeOverride?: unknown): MailboxConf
     webPush: webPortal ? (c.webPush ?? false) : false,
     emailConcierge,
     conciergeLocalPart: c.conciergeLocalPart ?? defaultConciergeLocalPart,
-    conciergeModelId: c.conciergeModelId ?? defaultConciergeModelId,
+    conciergeModelMode,
+    conciergeModelId: resolvedModels.primaryModelId,
+    ...(resolvedModels.fallbackModelId ? { conciergeFallbackModelId: resolvedModels.fallbackModelId } : { conciergeFallbackModelId: undefined }),
     conciergeLimits,
   } as MailboxConfig;
 }
@@ -370,6 +390,7 @@ export class MailboxStack extends Stack {
         ORIGIN: origin,
         CONCIERGE_ADDRESS: conciergeAddress,
         CONCIERGE_MODEL_ID: c.conciergeModelId,
+        ...(c.conciergeFallbackModelId ? { CONCIERGE_FALLBACK_MODEL_ID: c.conciergeFallbackModelId } : {}),
         CONCIERGE_LIMITS: JSON.stringify(c.conciergeLimits),
       }, 30, 512);
       grantKeys(conciergeProcess, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
@@ -384,9 +405,13 @@ export class MailboxStack extends Stack {
         resources: [this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain })],
         conditions: { StringEquals: { "ses:FromAddress": conciergeAddress } },
       }));
+      const activeConciergeModels = [
+        c.conciergeModelId,
+        ...(c.conciergeFallbackModelId ? [c.conciergeFallbackModelId] : []),
+      ];
       conciergeProcess.addToRolePolicy(new iam.PolicyStatement({
         actions: ["bedrock:InvokeModel"],
-        resources: bedrockResourceArns(c.conciergeModelId, this.region, this.account),
+        resources: bedrockResourceArnsForModels(activeConciergeModels, this.region, this.account),
       }));
       new lambda.EventInvokeConfig(this, "ConciergeProcessorRetry", {
         function: conciergeProcess, maxEventAge: Duration.minutes(2), retryAttempts: 1,
@@ -431,6 +456,7 @@ export class MailboxStack extends Stack {
       for (const permission of conciergePermissions) conciergeRule.addResourceDependency(permission);
       if (raw.policy) conciergeRule.node.addDependency(raw.policy);
       new CfnOutput(this, "ConciergeAddress", { value: conciergeAddress });
+      new CfnOutput(this, "ConciergeModelMode", { value: c.conciergeModelMode });
     }
 
     const staffApi = new api.HttpApi(this, "StaffApi", {

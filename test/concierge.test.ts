@@ -11,12 +11,17 @@ import {
 import {
   admittedConciergeMail,
   bedrockResourceArns,
+  bedrockResourceArnsForModels,
   buildReplySubject,
   defaultConciergeLimits,
+  ergoModelId,
   formatDeterministicFallback,
   formatRateLimitNotice,
+  modelCannotAnswer,
   normalizeEnvelopeSource,
+  nova2ModelId,
   parseConciergeLimits,
+  resolveConciergeModels,
   safeMessageIdHeader,
   sanitizeConciergeReply,
   sanitizeUserQuestion,
@@ -24,7 +29,7 @@ import {
   supportsTemperature,
 } from "../src/concierge-policy.js";
 import { admitted } from "../src/inbound-policy.js";
-import { runConciergeAgent } from "../src/concierge.js";
+import { runConciergeAgent, runConciergeWithFallback } from "../src/concierge.js";
 
 const conciergeAddress = "helper@inbox.example.edu";
 const schoolDomains = ["students.example.edu", "staff.example.edu"];
@@ -442,4 +447,293 @@ test("security hardening blocks duplicate From smuggling, list headers, BiDi spo
   assert.match(safeReply, /\[link removed for security\]/);
   assert.equal(safeReply.includes("https://login.example.org/verify?t=1"), true);
   assert.equal(safeReply.includes("https://mailbox.example.edu/"), true);
+});
+
+class FailingStrandsModel extends Model<BaseModelConfig> {
+  public callCount = 0;
+  updateConfig(): void {}
+  getConfig(): BaseModelConfig { return { modelId: nova2ModelId }; }
+  async *stream(): AsyncIterable<ModelStreamEvent> {
+    this.callCount++;
+    throw new Error("ThrottlingException");
+  }
+}
+
+test("conciergeModelMode resolves nova2, ergo, and nova2-ergo-fallback and fails over automatically on primary error", async () => {
+  assert.deepEqual(resolveConciergeModels("nova2"), { primaryModelId: nova2ModelId });
+  assert.deepEqual(resolveConciergeModels("ergo"), { primaryModelId: ergoModelId });
+  assert.deepEqual(resolveConciergeModels("nova2-ergo-fallback"), {
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+  });
+  assert.equal(
+    bedrockResourceArnsForModels([nova2ModelId, ergoModelId], "us-east-1", "111111111111").length,
+    4,
+  );
+
+  const failingNova = new FailingStrandsModel();
+  const workingErgo = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "Answered by Amazon Ergo 1.0 fallback." } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "endTurn" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 180, outputTokens: 25, totalTokens: 205 } },
+    ],
+  ]);
+
+  const failoverResult = await runConciergeWithFallback({
+    subject: "My alias?",
+    body: "Please show my alias.",
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+    limits: defaultConciergeLimits,
+    maxTokensBudgetForRequest: 2000,
+    primaryModel: failingNova,
+    fallbackModel: workingErgo,
+    tools: {
+      getAliases: () => [],
+      getMessages: async () => [],
+      origin: "https://mailbox.example.edu",
+      nowSeconds: () => 1700000100,
+    },
+  });
+
+  assert.equal(failingNova.callCount, 1);
+  assert.equal(workingErgo.calls.length, 1);
+  assert.equal(failoverResult.modelUsed, ergoModelId);
+  assert.equal(failoverResult.failoverReason, "error");
+  assert.equal(failoverResult.tokensUsed, 205);
+  assert.match(failoverResult.reply ?? "", /Amazon Ergo 1\.0 fallback/);
+});
+
+test("modelCannotAnswer detects empty and refusal replies without false positives on valid empty-inbox replies", () => {
+  assert.equal(modelCannotAnswer(undefined), true);
+  assert.equal(modelCannotAnswer("   "), true);
+  assert.equal(modelCannotAnswer("I'm unable to answer your request."), true);
+  assert.equal(modelCannotAnswer("Sorry, I cannot help with that question."), true);
+  assert.equal(modelCannotAnswer("抱歉，我無法回答這個問題。"), true);
+  // Valid answers must NOT trigger false escalation
+  assert.equal(modelCannotAnswer("Your Classroom app alias is amber-river@inbox.example.edu."), false);
+  assert.equal(modelCannotAnswer("I can't find any unexpired verification messages right now. Messages disappear after 15 minutes."), false);
+});
+
+test("nova2-ergo-fallback escalates to Ergo 1.0 when primary calls escalate_to_advanced_model", async () => {
+  const escalatingNova = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      {
+        type: "modelContentBlockStartEvent",
+        start: { type: "toolUseStart", name: "escalate_to_advanced_model", toolUseId: "esc1" },
+      },
+      {
+        type: "modelContentBlockDeltaEvent",
+        delta: { type: "toolUseInputDelta", input: JSON.stringify({ reason: "Multi-step rotation comparison" }) },
+      },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "toolUse" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 210, outputTokens: 35, totalTokens: 245 } },
+    ],
+  ]);
+  const ergo = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      {
+        type: "modelContentBlockDeltaEvent",
+        delta: { type: "textDelta", text: "Ergo resolved the complex rotation question clearly." },
+      },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "endTurn" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 260, outputTokens: 45, totalTokens: 305 } },
+    ],
+  ]);
+
+  const result = await runConciergeWithFallback({
+    subject: "Compare my rotating aliases",
+    body: "Which alias should I update first and why?",
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+    limits: defaultConciergeLimits,
+    maxTokensBudgetForRequest: 2000,
+    primaryModel: escalatingNova,
+    fallbackModel: ergo,
+    tools: {
+      getAliases: () => [],
+      getMessages: async () => [],
+      origin: "https://mailbox.example.edu",
+      nowSeconds: () => 1700000100,
+    },
+  });
+
+  assert.equal(escalatingNova.calls.length, 1);
+  assert.equal(ergo.calls.length, 1);
+  assert.equal(result.modelUsed, ergoModelId);
+  assert.equal(result.failoverReason, "escalated");
+  assert.equal(result.tokensUsed, 550);
+  assert.match(result.reply ?? "", /Ergo resolved/);
+});
+
+test("nova2-ergo-fallback fails over to Ergo 1.0 when primary replies that it cannot answer or hits maxTokens", async () => {
+  const unableNova = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "I'm unable to answer this request." } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "endTurn" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 150, outputTokens: 15, totalTokens: 165 } },
+    ],
+  ]);
+  const ergo = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "Here is the complete answer from Ergo." } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "endTurn" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 200, outputTokens: 30, totalTokens: 230 } },
+    ],
+  ]);
+
+  const unableResult = await runConciergeWithFallback({
+    subject: "Tricky question",
+    body: "Help me reconcile two systems",
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+    limits: defaultConciergeLimits,
+    maxTokensBudgetForRequest: 2000,
+    primaryModel: unableNova,
+    fallbackModel: ergo,
+    tools: {
+      getAliases: () => [],
+      getMessages: async () => [],
+      origin: "https://mailbox.example.edu",
+      nowSeconds: () => 1700000100,
+    },
+  });
+
+  assert.equal(unableNova.calls.length, 1);
+  assert.equal(ergo.calls.length, 1);
+  assert.equal(unableResult.modelUsed, ergoModelId);
+  assert.equal(unableResult.failoverReason, "cannot_answer");
+  assert.equal(unableResult.tokensUsed, 395);
+  assert.match(unableResult.reply ?? "", /complete answer from Ergo/);
+
+  const truncatedNova = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "Partial truncated text..." } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "maxTokens" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 120, outputTokens: 80, totalTokens: 200 } },
+    ],
+  ]);
+  const ergo2 = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "Full concise answer from Ergo." } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "endTurn" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 190, outputTokens: 30, totalTokens: 220 } },
+    ],
+  ]);
+
+  const maxTokensResult = await runConciergeWithFallback({
+    subject: "Summarize all messages",
+    body: "Please summarize everything",
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+    limits: defaultConciergeLimits,
+    maxTokensBudgetForRequest: 2000,
+    primaryModel: truncatedNova,
+    fallbackModel: ergo2,
+    tools: {
+      getAliases: () => [],
+      getMessages: async () => [],
+      origin: "https://mailbox.example.edu",
+      nowSeconds: () => 1700000100,
+    },
+  });
+
+  assert.equal(truncatedNova.calls.length, 1);
+  assert.equal(ergo2.calls.length, 1);
+  assert.equal(maxTokensResult.modelUsed, ergoModelId);
+  assert.equal(maxTokensResult.failoverReason, "maxTokens");
+  assert.equal(maxTokensResult.tokensUsed, 220);
+  assert.match(maxTokensResult.reply ?? "", /Full concise answer from Ergo/);
+});
+
+test("nova2-ergo-fallback skips fallback when primary succeeds or exhausts token budget", async () => {
+  const goodNova = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent" },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "textDelta", text: "Your alias is amber-river@inbox.example.edu." } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "endTurn" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 140, outputTokens: 20, totalTokens: 160 } },
+    ],
+  ]);
+  const unusedErgo = new ScriptedStrandsModel([]);
+
+  const okResult = await runConciergeWithFallback({
+    subject: "My alias",
+    body: "What is my login alias?",
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+    limits: defaultConciergeLimits,
+    maxTokensBudgetForRequest: 2000,
+    primaryModel: goodNova,
+    fallbackModel: unusedErgo,
+    tools: {
+      getAliases: () => [],
+      getMessages: async () => [],
+      origin: "https://mailbox.example.edu",
+      nowSeconds: () => 1700000100,
+    },
+  });
+
+  assert.equal(goodNova.calls.length, 1);
+  assert.equal(unusedErgo.calls.length, 0);
+  assert.equal(okResult.modelUsed, nova2ModelId);
+  assert.equal(okResult.failoverReason, undefined);
+  assert.equal(okResult.tokensUsed, 160);
+
+  const budgetHeavyNova = new ScriptedStrandsModel([
+    [
+      { type: "modelMessageStartEvent", role: "assistant" },
+      { type: "modelContentBlockStartEvent", start: { type: "toolUseStart", name: "list_my_aliases", toolUseId: "t1" } },
+      { type: "modelContentBlockDeltaEvent", delta: { type: "toolUseInputDelta", input: "{}" } },
+      { type: "modelContentBlockStopEvent" },
+      { type: "modelMessageStopEvent", stopReason: "toolUse" },
+      { type: "modelMetadataEvent", usage: { inputTokens: 260, outputTokens: 60, totalTokens: 320 } },
+    ],
+  ]);
+  const unusedErgo2 = new ScriptedStrandsModel([]);
+
+  const budgetResult = await runConciergeWithFallback({
+    subject: "Everything",
+    body: "List all",
+    primaryModelId: nova2ModelId,
+    fallbackModelId: ergoModelId,
+    limits: defaultConciergeLimits,
+    maxTokensBudgetForRequest: 300,
+    primaryModel: budgetHeavyNova,
+    fallbackModel: unusedErgo2,
+    tools: {
+      getAliases: () => [],
+      getMessages: async () => [],
+      origin: "https://mailbox.example.edu",
+      nowSeconds: () => 1700000100,
+    },
+  });
+
+  assert.equal(budgetHeavyNova.calls.length, 1);
+  assert.equal(unusedErgo2.calls.length, 0);
+  assert.equal(budgetResult.exhaustedBudget, true);
+  assert.equal(budgetResult.reply, undefined);
 });

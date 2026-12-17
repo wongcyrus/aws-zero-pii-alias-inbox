@@ -10,7 +10,7 @@ In [Part 1](blog-part1-zero-pii-alias-inbox.md), we built **AWS Zero-PII Alias I
 
 Then a natural UX question came up: **what if students never have to open a browser or sign into a web portal at all?** What if they could simply email a smart assistant from their existing school inbox—*"What is my login email?"* or *"What's my latest verification code?"*—while preserving our strictest rule: **never store the student's real email address**?
 
-Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we built an opt-in **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock**, supporting both **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (`us.amazon.ergo-1.0`, our default) and **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) via a one-line `conciergeModelId` setting.
+Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we built an opt-in **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock**, supporting **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (`us.amazon.ergo-1.0`, default), **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`), or automatic **`nova2-ergo-fallback`** escalation via a one-line `conciergeModelMode` setting.
 
 Here is a real threaded reply from the live concierge in Outlook (with private domain and live aliases redacted):
 
@@ -25,7 +25,11 @@ Here is a real threaded reply from the live concierge in Outlook (with private d
 - **Native Zero Data Retention (ZDR) & Zero Operator Access (ZOA):** On Amazon Bedrock, prompts and outputs are never logged or used for training, aligning end-to-end with our Zero-PII architecture.
 - **Broad regional & account availability (including HK AWS accounts):** As an Amazon first-party model (like Amazon Nova), `us.amazon.ergo-1.0` and `global.amazon.ergo-1.0` work directly in `us-east-1` without third-party Marketplace geo-restrictions.
 - **Lean tool-calling efficiency & clean plain text:** In live multi-turn Strands tool tests calling `list_my_aliases` + `get_recent_messages`, `us.amazon.ergo-1.0` completed in `~4.1s` using **1,773 total tokens** (37% fewer tokens than Nova 2 Lite's 2,837 tokens on the same prompt) and followed plain-text formatting strictly without stray markdown.
-- **Model flexibility out of the box:** Because Amazon Ergo 1.0 does not accept the `temperature` parameter (returning a `ValidationException` if sent), our `BedrockModel` wrapper detects Ergo model IDs automatically (`supportsTemperature(modelId)`)—so switching between **`us.amazon.ergo-1.0`** (default, frontier reasoning) and **`us.amazon.nova-2-lite-v1:0`** (lowest-cost option) takes only a single config line.
+- **3 configurable model modes (`conciergeModelMode` / `-c modelMode=...`):**
+  - **`ergo`** *(default)* — uses **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) directly.
+  - **`nova2`** — uses **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) for lowest input token cost.
+  - **`nova2-ergo-fallback`** — tries **Amazon Nova 2 Lite** first for simple, low-cost lookups and automatically hands off to **Amazon Ergo 1.0** whenever Nova 2 Lite **cannot answer the request** (calls the built-in `escalate_to_advanced_model` tool on complex/ambiguous questions, returns an empty or inability/refusal reply detected by `modelCannotAnswer()`, hits `maxTokens`/`limitTurns`/`contentFiltered`, or fails tool validation) **or** encounters a runtime error/throttling—before falling back to the `$0` deterministic summary if both models fail or the daily token budget is reached, with IAM scoped strictly to those two models.
+  - Because Amazon Ergo 1.0 rejects the `temperature` field, our `BedrockModel` wrapper detects Ergo IDs automatically (`supportsTemperature(modelId)`) so all three modes work out of the box.
 
 ---
 
@@ -97,15 +101,16 @@ Using `deploymentMode` (`"concierge-only"`, `"web-only"`, or `"both"`, or CLI ov
 
 ```sh
 # Quick setup in concierge-only mode ($1.80/month fixed baseline, zero Free Tier)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only --model-mode ergo
 
-# Or deploy an existing config in concierge-only or both mode via CDK context
-npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-only
+# Or deploy an existing config with any deploymentMode & conciergeModelMode via CDK context
+npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-only -c modelMode=nova2-ergo-fallback
 ```
 
-Switch models anytime via `conciergeModelId` in `mailbox.config.json`:
-- `"conciergeModelId": "us.amazon.ergo-1.0"` *(default — Amazon Ergo 1.0, `$1.00/1M` input, `$3.00/1M` output)*
-- `"conciergeModelId": "us.amazon.nova-2-lite-v1:0"` *(budget option — Amazon Nova 2 Lite, `$0.33/1M` input, `$2.75/1M` output)*
+Choose between all **3 concierge model modes** via `conciergeModelMode` in `mailbox.config.json` (or `-c modelMode=...` / `--model-mode ...`):
+- `"ergo"` *(default — `us.amazon.ergo-1.0`, `$1.00/1M` input, `$3.00/1M` output)*
+- `"nova2"` *(budget — `us.amazon.nova-2-lite-v1:0`, `$0.33/1M` input, `$2.75/1M` output)*
+- **`nova2-ergo-fallback`** *(smart cost + capability escalation — tries `us.amazon.nova-2-lite-v1:0` first, automatically escalates to `us.amazon.ergo-1.0` when Nova 2 Lite cannot answer—via `escalate_to_advanced_model`, inability reply detection, `maxTokens`/`limitTurns`, or tool error—or on API throttling/error, then `$0` deterministic summary if both fail)*
 
 **Monthly cost comparison assuming ZERO AWS Free Tier** (`us-east-1` list prices, 500 concierge exchanges/month; measured `~1,773` tokens/exchange on Ergo 1.0 ≈ `0.725M` in `$0.73` + `0.16M` out `$0.48` = **`$1.21/mo`**, vs **`$0.82/mo`** on Nova 2 Lite):
 

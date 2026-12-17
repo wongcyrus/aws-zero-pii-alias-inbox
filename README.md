@@ -59,9 +59,9 @@ With Node.js 22+, AWS CLI v2, `npm ci` already run, and an authenticated deploym
 
 ```sh
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu
-# Or choose a specific deployment mode:
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both
+# Or choose deployment mode and concierge model mode (ergo | nova2 | nova2-ergo-fallback):
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only --model-mode ergo
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both --model-mode nova2-ergo-fallback
 ```
 
 In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://mailbox.example.edu` with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`.
@@ -83,8 +83,8 @@ The default invitation domain is exactly `example.edu`, and the only approved in
    npx cdk synth --strict -c config=mailbox.config.json
    npx cdk diff -c config=mailbox.config.json
    npx cdk deploy -c config=mailbox.config.json
-   # Optional: override deployment mode from CLI (concierge-only | web-only | both)
-   npx cdk deploy -c config=mailbox.config.json -c mode=concierge-only
+   # Optional: override deployment mode or concierge model mode from CLI
+   npx cdk deploy -c config=mailbox.config.json -c mode=concierge-only -c modelMode=nova2-ergo-fallback
    ```
 
 4. If you did not specify an existing active rule set, check again that the Region has no active mail setup before activating the newly created one:
@@ -102,7 +102,10 @@ When a message contains a supported code or link, the inbox displays its origina
 
 ### Optional Zero-PII AI Email Concierge
 
-Set `"emailConcierge": true` in your private `mailbox.config.json` and redeploy to enable a zero-login conversational email assistant built with **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock** (default **`us.amazon.ergo-1.0`**, Amazon Ergo 1.0; also supports **`us.amazon.nova-2-lite-v1:0`**, Amazon Nova 2 Lite).
+Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"conciergeModelMode"` (`"ergo"`, `"nova2"`, or `"nova2-ergo-fallback"`) to enable a zero-login conversational email assistant built with **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock**:
+- **`ergo`** *(default)*: **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`)
+- **`nova2`**: **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`)
+- **`nova2-ergo-fallback`**: Tries **Amazon Nova 2 Lite** first and automatically escalates to **Amazon Ergo 1.0** whenever Nova 2 Lite **cannot answer the request** (invokes `escalate_to_advanced_model`, returns an empty/inability reply detected by `modelCannotAnswer()`, hits `maxTokens`/`limitTurns`/`contentFiltered`, or fails tool validation) or encounters throttling/runtime error—before falling back to the `$0` deterministic summary, with IAM scoped strictly to those two models.
 
 - **Dynamic pre-login UI:** When enabled, `GET /api/config` exposes the deployment's `conciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, default `helper@<mailDomain>`) and the sign-in page automatically renders a **Prefer not to sign in? Use Email Assistant** card with Copy and Compose buttons—no hardcoded domains in `web/`.
 - **Anti-spoofing & loop protection:** A lightweight 18 KB `ConciergeAdmission` Lambda requires `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, `virusVerdict === "PASS"`, exact `schoolDomains` match, strict `Return-Path === From` envelope alignment (with enterprise BATV normalization), and rejects `Auto-Submitted` / `Precedence` loop headers—working cleanly even when institutional domains publish `DMARC p=none` (`dmarcVerdict: GRAY`). Replies go strictly to the verified `From` address (`Reply-To` is ignored).

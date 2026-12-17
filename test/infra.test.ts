@@ -179,10 +179,10 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
     "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
   ]);
 
-  // Also supports overriding conciergeModelId to Amazon Nova 2 Lite
+  // Also supports all 3 conciergeModelMode options: nova2, ergo, and nova2-ergo-fallback
   const novaTemplate = Template.fromStack(new MailboxStack(new App(), "ConciergeNovaMailbox", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeModelId: "us.amazon.nova-2-lite-v1:0" }),
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeModelMode: "nova2" }),
   }));
   const novaPolicy = Object.entries(novaTemplate.findResources("AWS::IAM::Policy"))
     .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
@@ -192,6 +192,27 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
     "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-2-lite-v1:0",
     "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0",
   ]);
+  novaTemplate.hasOutput("ConciergeModelMode", { Value: "nova2" });
+
+  const fallbackTemplate = Template.fromStack(new MailboxStack(new App(), "ConciergeFallbackMailbox", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true }, undefined, "nova2-ergo-fallback"),
+  }));
+  const fallbackPolicy = Object.entries(fallbackTemplate.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
+  const fallbackBedrock = (fallbackPolicy?.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>)
+    .find((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes("bedrock:InvokeModel"));
+  assert.deepEqual(fallbackBedrock?.Resource, [
+    "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.nova-2-lite-v1:0",
+    "arn:aws:bedrock:*::foundation-model/amazon.nova-2-lite-v1:0",
+    "arn:aws:bedrock:us-east-1:111111111111:inference-profile/us.amazon.ergo-1.0",
+    "arn:aws:bedrock:*::foundation-model/amazon.ergo-1.0",
+  ]);
+  const fallbackFn = Object.entries(fallbackTemplate.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("ConciergeProcessor"))?.[1];
+  assert.equal(fallbackFn?.Properties.Environment.Variables.CONCIERGE_MODEL_ID, "us.amazon.nova-2-lite-v1:0");
+  assert.equal(fallbackFn?.Properties.Environment.Variables.CONCIERGE_FALLBACK_MODEL_ID, "us.amazon.ergo-1.0");
+  fallbackTemplate.hasOutput("ConciergeModelMode", { Value: "nova2-ergo-fallback" });
 
   // Must NEVER write to ALIAS#* or WL#*
   const forbiddenWrites = statements.filter((s) => {

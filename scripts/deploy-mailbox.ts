@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { isDeploymentMode, parseConfig, type DeploymentMode } from "../infra/mailbox-stack.js";
+import { isConciergeModelMode, type ConciergeModelMode } from "../src/concierge-policy.js";
 
 const region = "us-east-1";
 const stack = "StudentMailbox";
@@ -25,7 +26,12 @@ export function selectZone(domain: string, zones: Zone[]) {
   return zone.Id.replace(/^\/hostedzone\//, "");
 }
 
-export function quickstartConfig(domain: string, zoneId: string, mode: DeploymentMode = "web-only") {
+export function quickstartConfig(
+  domain: string,
+  zoneId: string,
+  mode: DeploymentMode = "web-only",
+  modelMode?: ConciergeModelMode,
+) {
   const mailDomain = `inbox.${domain}`;
   const webPortal = mode !== "concierge-only";
   return parseConfig({
@@ -39,6 +45,7 @@ export function quickstartConfig(domain: string, zoneId: string, mode: Deploymen
     captchaProtection: webPortal,
     manageSenderDmarc: true,
     emailConcierge: mode !== "web-only",
+    ...(modelMode ? { conciergeModelMode: modelMode } : {}),
   });
 }
 
@@ -76,12 +83,12 @@ function describeStack(name: string) {
   }
 }
 
-async function deploy(domain: string, mode: DeploymentMode = "web-only") {
+async function deploy(domain: string, mode: DeploymentMode = "web-only", modelMode?: ConciergeModelMode) {
   const { Account: account } = aws<{ Account: string }>("sts", "get-caller-identity");
   if (!/^\d{12}$/.test(account)) throw new Error("AWS did not return a valid account ID.");
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
-  const config = quickstartConfig(domain, zoneId, mode);
+  const config = quickstartConfig(domain, zoneId, mode, modelMode);
   const conciergeAddress = config.emailConcierge ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
   const { DelegationSet } = aws<{ DelegationSet: { NameServers: string[] } }>("route53", "get-hosted-zone", "--id", zoneId);
   const publicServers = await resolveNs(domain).catch(() => []);
@@ -155,6 +162,7 @@ async function deploy(domain: string, mode: DeploymentMode = "web-only") {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
   let mode: DeploymentMode = "web-only";
+  let modelMode: ConciergeModelMode | undefined;
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--mode") {
@@ -165,18 +173,26 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.exit();
       }
       mode = value;
+    } else if (args[i] === "--model-mode") {
+      const value = args[++i];
+      if (!isConciergeModelMode(value)) {
+        console.error("Invalid --model-mode value. Use: nova2 | ergo | nova2-ergo-fallback");
+        process.exitCode = 1;
+        process.exit();
+      }
+      modelMode = value;
     } else {
       positional.push(args[i]);
     }
   }
   const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
   if (positional.length !== 1 || !domain) {
-    console.error("Usage: npm run deploy:mailbox -- example.edu [--mode web-only|concierge-only|both]");
+    console.error("Usage: npm run deploy:mailbox -- example.edu [--mode web-only|concierge-only|both] [--model-mode nova2|ergo|nova2-ergo-fallback]");
     process.exitCode = 1;
   } else {
     try {
-      quickstartConfig(domain, "ZEXAMPLE", mode);
-      await deploy(domain, mode);
+      quickstartConfig(domain, "ZEXAMPLE", mode, modelMode);
+      await deploy(domain, mode, modelMode);
     } catch (error) {
       console.error(error instanceof Error && !("stderr" in error) && !("status" in error)
         ? error.message : "Deployment command failed. Check your AWS credentials, permissions, and the CDK terminal output.");

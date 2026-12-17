@@ -1,6 +1,6 @@
 import type { SESEvent } from "aws-lambda";
 import { Agent, BedrockModel, Model, tool } from "@strands-agents/sdk";
-import type { BaseModelConfig } from "@strands-agents/sdk";
+import type { BaseModelConfig, Tool } from "@strands-agents/sdk";
 import { QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
@@ -15,6 +15,7 @@ import {
   defaultConciergeModelId,
   formatDeterministicFallback,
   formatRateLimitNotice,
+  modelCannotAnswer,
   parseConciergeLimits,
   sanitizeConciergeReply,
   sanitizeUserQuestion,
@@ -41,6 +42,7 @@ const region = process.env.AWS_REGION ?? "us-east-1";
 const schoolDomains: string[] = JSON.parse(process.env.SCHOOL_DOMAINS ?? "[]");
 const conciergeAddress = (process.env.CONCIERGE_ADDRESS ?? `${defaultConciergeLocalPart}@${mailDomain}`).toLowerCase();
 const conciergeModelId = process.env.CONCIERGE_MODEL_ID ?? defaultConciergeModelId;
+const conciergeFallbackModelId = process.env.CONCIERGE_FALLBACK_MODEL_ID?.trim() || undefined;
 const conciergeLimits: ConciergeLimits = parseConciergeLimits(
   process.env.CONCIERGE_LIMITS ? JSON.parse(process.env.CONCIERGE_LIMITS) : undefined,
 );
@@ -287,7 +289,7 @@ export type ToolDataProvider = {
  * Builds strictly server-bound read-only Strands tools for the authenticated student.
  * Account identity is bound in closure and never exposed as a tool input parameter.
  */
-export function buildConciergeTools(provider: ToolDataProvider) {
+export function buildConciergeTools(provider: ToolDataProvider, onEscalate?: () => void) {
   const validSystemIds = new Set(provider.getAliases().map((a) => a.systemId));
 
   const listMyAliases = tool({
@@ -352,7 +354,22 @@ export function buildConciergeTools(provider: ToolDataProvider) {
     }),
   });
 
-  return [listMyAliases, getRecentMessages, getServiceHelp];
+  const tools: Tool[] = [listMyAliases, getRecentMessages, getServiceHelp];
+  if (onEscalate) {
+    tools.push(tool({
+      name: "escalate_to_advanced_model",
+      description: "Call this tool if the student's question is too complex, ambiguous, or you cannot answer it completely and accurately.",
+      inputSchema: z.object({
+        reason: z.string().max(200).optional().describe("Short reason why a stronger reasoning model is needed."),
+      }),
+      callback: async (_input, context) => {
+        onEscalate();
+        context?.agent.cancel({ message: "Escalating to advanced model." });
+        return { escalated: true };
+      },
+    }));
+  }
+  return tools;
 }
 
 export async function runConciergeAgent(params: {
@@ -364,7 +381,10 @@ export async function runConciergeAgent(params: {
   tools: ToolDataProvider;
   model?: Model<BaseModelConfig>;
   awsRegion?: string;
-}): Promise<{ reply?: string; tokensUsed: number; exhaustedBudget: boolean; stopReason?: string }> {
+  timeoutMs?: number;
+  allowEscalation?: boolean;
+}): Promise<{ reply?: string; tokensUsed: number; exhaustedBudget: boolean; escalated: boolean; stopReason?: string }> {
+  let escalated = false;
   const perCallMaxTokens = Math.min(params.limits.maxOutputTokens, Math.max(64, params.maxTokensBudgetForRequest));
   const model = params.model ?? new BedrockModel({
     modelId: params.modelId,
@@ -378,11 +398,15 @@ export async function runConciergeAgent(params: {
     },
   });
 
+  const effectiveSystemPrompt = params.allowEscalation
+    ? `${systemPrompt}\n8. If the student's request is complex, ambiguous, or you cannot answer it completely and accurately, call escalate_to_advanced_model instead of guessing or saying you cannot help.`
+    : systemPrompt;
+
   const agent = new Agent({
     name: "ZeroPiiEmailConcierge",
     model,
-    systemPrompt,
-    tools: buildConciergeTools(params.tools),
+    systemPrompt: effectiveSystemPrompt,
+    tools: buildConciergeTools(params.tools, params.allowEscalation ? () => { escalated = true; } : undefined),
     printer: false,
     contextManager: false,
     sandbox: false,
@@ -397,7 +421,7 @@ export async function runConciergeAgent(params: {
   ].join("\n");
 
   const result = await agent.invoke(userPrompt, {
-    cancelSignal: AbortSignal.timeout(22_000),
+    cancelSignal: AbortSignal.timeout(params.timeoutMs ?? 22_000),
     limits: {
       turns: params.limits.maxToolTurns,
       totalTokens: Math.max(1, params.maxTokensBudgetForRequest),
@@ -414,8 +438,8 @@ export async function runConciergeAgent(params: {
     || result.stopReason === "limitOutputTokens"
     || tokensUsed >= params.maxTokensBudgetForRequest;
 
-  if (result.stopReason === "limitTurns" || result.stopReason === "limitTotalTokens" || result.stopReason === "limitOutputTokens") {
-    return { tokensUsed, exhaustedBudget, stopReason: result.stopReason };
+  if (escalated || result.stopReason === "limitTurns" || result.stopReason === "limitTotalTokens" || result.stopReason === "limitOutputTokens") {
+    return { tokensUsed, exhaustedBudget, escalated, stopReason: result.stopReason };
   }
 
   const text = result.toString().trim();
@@ -423,8 +447,105 @@ export async function runConciergeAgent(params: {
     ...(text ? { reply: text } : {}),
     tokensUsed,
     exhaustedBudget,
+    escalated,
     stopReason: result.stopReason,
   };
+}
+
+export async function runConciergeWithFallback(params: {
+  subject: string;
+  body: string;
+  primaryModelId: string;
+  fallbackModelId?: string;
+  limits: ConciergeLimits;
+  maxTokensBudgetForRequest: number;
+  tools: ToolDataProvider;
+  primaryModel?: Model<BaseModelConfig>;
+  fallbackModel?: Model<BaseModelConfig>;
+  awsRegion?: string;
+}): Promise<{ reply?: string; tokensUsed: number; exhaustedBudget: boolean; modelUsed?: string; failoverReason?: string }> {
+  let totalTokens = 0;
+  let failoverReason: string | undefined;
+
+  try {
+    const primary = await runConciergeAgent({
+      subject: params.subject,
+      body: params.body,
+      modelId: params.primaryModelId,
+      limits: params.limits,
+      maxTokensBudgetForRequest: params.maxTokensBudgetForRequest,
+      tools: params.tools,
+      model: params.primaryModel,
+      awsRegion: params.awsRegion,
+      timeoutMs: params.fallbackModelId ? 12_000 : 22_000,
+      allowEscalation: Boolean(params.fallbackModelId),
+    });
+    totalTokens += primary.tokensUsed;
+
+    if (primary.exhaustedBudget) {
+      return { tokensUsed: totalTokens, exhaustedBudget: true, modelUsed: params.primaryModelId };
+    }
+    if (primary.escalated) {
+      failoverReason = "escalated";
+    } else if (primary.stopReason === "limitTurns" || primary.stopReason === "maxTokens" || primary.stopReason === "contentFiltered") {
+      failoverReason = primary.stopReason;
+    } else if (!params.fallbackModelId) {
+      return {
+        ...(primary.reply ? { reply: primary.reply } : {}),
+        tokensUsed: totalTokens,
+        exhaustedBudget: false,
+        modelUsed: params.primaryModelId,
+      };
+    } else if (modelCannotAnswer(primary.reply)) {
+      failoverReason = "cannot_answer";
+    } else {
+      return {
+        reply: primary.reply,
+        tokensUsed: totalTokens,
+        exhaustedBudget: false,
+        modelUsed: params.primaryModelId,
+      };
+    }
+  } catch (error) {
+    const name = error instanceof Error ? error.name : "";
+    failoverReason = name === "MaxTokensError"
+      ? "maxTokens"
+      : (name === "ToolNotFoundError" || name === "ToolValidationError" || name === "JsonValidationError")
+        ? "tool_error"
+        : "error";
+    console.warn(`Primary concierge model failover (${failoverReason})`);
+  }
+
+  const remainingBudget = params.maxTokensBudgetForRequest - totalTokens;
+  if (!failoverReason || !params.fallbackModelId || remainingBudget <= 0) {
+    return { tokensUsed: totalTokens, exhaustedBudget: remainingBudget <= 0 };
+  }
+
+  try {
+    const fallback = await runConciergeAgent({
+      subject: params.subject,
+      body: params.body,
+      modelId: params.fallbackModelId,
+      limits: params.limits,
+      maxTokensBudgetForRequest: remainingBudget,
+      tools: params.tools,
+      model: params.fallbackModel,
+      awsRegion: params.awsRegion,
+      timeoutMs: 14_000,
+      allowEscalation: false,
+    });
+    totalTokens += fallback.tokensUsed;
+    return {
+      ...(fallback.reply ? { reply: fallback.reply } : {}),
+      tokensUsed: totalTokens,
+      exhaustedBudget: fallback.exhaustedBudget || totalTokens >= params.maxTokensBudgetForRequest,
+      modelUsed: params.fallbackModelId,
+      failoverReason,
+    };
+  } catch {
+    console.warn("Fallback concierge model failed");
+    return { tokensUsed: totalTokens, exhaustedBudget: totalTokens >= params.maxTokensBudgetForRequest, failoverReason };
+  }
 }
 
 async function sendConciergeReply(params: {
@@ -574,10 +695,11 @@ export async function processConcierge(event: SESEvent) {
     let fallbackReason: "token_budget" | "model_unavailable" = "model_unavailable";
 
     try {
-      const result = await runConciergeAgent({
+      const result = await runConciergeWithFallback({
         subject: sanitized.subject,
         body: sanitized.body,
-        modelId: conciergeModelId,
+        primaryModelId: conciergeModelId,
+        fallbackModelId: conciergeFallbackModelId,
         limits: conciergeLimits,
         maxTokensBudgetForRequest: maxTokensForRequest,
         tools: {

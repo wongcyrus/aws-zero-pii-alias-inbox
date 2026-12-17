@@ -26,13 +26,57 @@ export const defaultConciergeLimits: ConciergeLimits = {
 };
 
 export const defaultConciergeLocalPart = "helper";
-export const defaultConciergeModelId = "us.amazon.ergo-1.0";
+export const nova2ModelId = "us.amazon.nova-2-lite-v1:0";
+export const ergoModelId = "us.amazon.ergo-1.0";
+export const defaultConciergeModelId = ergoModelId;
+
+export type ConciergeModelMode = "nova2" | "ergo" | "nova2-ergo-fallback";
+export const defaultConciergeModelMode: ConciergeModelMode = "ergo";
+
+const validConciergeModelModes = new Set<ConciergeModelMode>(["nova2", "ergo", "nova2-ergo-fallback"]);
+
+export function isConciergeModelMode(value: unknown): value is ConciergeModelMode {
+  return typeof value === "string" && validConciergeModelModes.has(value as ConciergeModelMode);
+}
+
+export function resolveConciergeModels(
+  mode: ConciergeModelMode,
+  primaryOverride?: string,
+  fallbackOverride?: string,
+): { primaryModelId: string; fallbackModelId?: string } {
+  if (mode === "nova2") {
+    return { primaryModelId: primaryOverride ?? nova2ModelId };
+  }
+  if (mode === "ergo") {
+    return { primaryModelId: primaryOverride ?? ergoModelId };
+  }
+  return {
+    primaryModelId: primaryOverride ?? nova2ModelId,
+    fallbackModelId: fallbackOverride ?? ergoModelId,
+  };
+}
 
 const reservedLocalParts = new Set(["verify", "noreply", "no-reply", "postmaster", "abuse", "mailer-daemon"]);
 const geoPrefixPattern = /^(us|eu|apac|global|us-gov|au|jp|ca)\.(.+)$/;
 
 export function supportsTemperature(modelId: string): boolean {
   return !/(?:^|\.)amazon\.ergo/i.test(modelId);
+}
+
+const cannotAnswerPattern = /(?:(?:\b(?:i\s+(?:cannot|can't|am\s+unable\s+to)|i'm\s+unable\s+to|unable\s+to)\s+(?:answer|assist|help|fulfill|process|handle|complete|determine|understand|resolve)\b)|(?:\b(?:i\s+(?:do\s+not|don't)\s+(?:know\s+how\s+to|understand)|i'm\s+not\s+sure\s+(?:how\s+to|what\s+you))\b)|(?:\b(?:cannot|can't)\s+(?:answer|assist\s+with|help\s+with|process|handle)\s+(?:this|your)\s+(?:request|question|inquiry)\b)|(?:(?:無法|不能|无法)(?:回答|協助|處理|协助|处理)))/i;
+
+/**
+ * Detects when a smaller primary model (e.g. Nova 2 Lite) returned a non-answer
+ * or inability reply without providing an alias or actionable answer, so
+ * nova2-ergo-fallback can escalate the request to Amazon Ergo 1.0.
+ */
+export function modelCannotAnswer(reply: string | undefined): boolean {
+  const trimmed = reply?.trim() ?? "";
+  if (!trimmed) return true;
+  if (trimmed.length < 400 && cannotAnswerPattern.test(trimmed) && !/@[a-z0-9.-]+\.[a-z]{2,}/i.test(trimmed)) {
+    return true;
+  }
+  return false;
 }
 
 export function isConciergeLocalPart(value: unknown): value is string {
@@ -92,6 +136,14 @@ export function bedrockResourceArns(modelId: string, region: string, account: st
     ];
   }
   return [`arn:aws:bedrock:${region}::foundation-model/${modelId}`];
+}
+
+export function bedrockResourceArnsForModels(modelIds: readonly string[], region: string, account: string): string[] {
+  const unique = new Set<string>();
+  for (const id of modelIds) {
+    for (const arn of bedrockResourceArns(id, region, account)) unique.add(arn);
+  }
+  return [...unique];
 }
 
 function headerValues(message: SESMessage, name: string): string[] {
