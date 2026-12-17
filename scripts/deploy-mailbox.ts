@@ -1,0 +1,148 @@
+import { execFileSync } from "node:child_process";
+import { resolveNs } from "node:dns/promises";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
+import { parseConfig } from "../infra/mailbox-stack.js";
+
+const region = "us-east-1";
+const stack = "StudentMailbox";
+const ruleSet = "student-mailbox";
+
+type Zone = { Id: string; Name: string; Config?: { PrivateZone?: boolean } };
+type ReceiptRules = {
+  Metadata?: { Name: string };
+  Rules?: { Name: string; Enabled: boolean; Recipients: string[] }[];
+};
+
+const dnsName = (name: string) => name.toLowerCase().replace(/\.$/, "");
+
+export function selectZone(domain: string, zones: Zone[]) {
+  const [zone, ...duplicates] = zones.filter((z) => !z.Config?.PrivateZone && dnsName(z.Name) === domain);
+  if (!zone || duplicates.length) {
+    throw new Error("Expected exactly one public Route 53 hosted zone for the domain in this AWS account.");
+  }
+  return zone.Id.replace(/^\/hostedzone\//, "");
+}
+
+export function quickstartConfig(domain: string, zoneId: string) {
+  const mailDomain = `inbox.${domain}`;
+  return parseConfig({
+    zoneId, zoneName: domain, webDomain: `mailbox.${domain}`, mailDomain,
+    schoolDomains: [domain],
+    senders: [{ domain: mailDomain, label: "Alias Inbox test", codeLength: 6, linkHosts: [], linkPathPrefixes: [] }],
+    captchaProtection: true, manageSenderDmarc: true,
+  });
+}
+
+export function assertReceiptSet(set: ReceiptRules, mailDomain: string, mustExist: boolean) {
+  if (!set.Metadata && !mustExist) return;
+  const [rule, ...others] = set.Rules ?? [];
+  if (set.Metadata?.Name !== ruleSet || others.length || rule?.Name !== "student-mailbox-inbound" ||
+      !rule.Enabled || !isDeepStrictEqual(rule.Recipients, [mailDomain])) {
+    throw new Error("The SES receipt rule set is not dedicated to this inbox. Use the advanced deployment instructions.");
+  }
+}
+
+function aws<T>(...args: string[]): T {
+  const output = execFileSync("aws", [...args, "--region", region, "--output", "json", "--no-cli-pager"],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return (output.trim() ? JSON.parse(output) : {}) as T;
+}
+
+function describeStack(name: string) {
+  try {
+    return aws<{ Stacks: { Outputs?: { OutputKey: string; OutputValue: string }[] }[] }>(
+      "cloudformation", "describe-stacks", "--stack-name", name).Stacks[0];
+  } catch (error) {
+    if (error && typeof error === "object" && "stderr" in error &&
+        typeof error.stderr === "string" && error.stderr.includes(`Stack with id ${name} does not exist`)) return;
+    throw error;
+  }
+}
+
+async function deploy(domain: string) {
+  const { Account: account } = aws<{ Account: string }>("sts", "get-caller-identity");
+  if (!/^\d{12}$/.test(account)) throw new Error("AWS did not return a valid account ID.");
+  const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
+  const zoneId = selectZone(domain, HostedZones);
+  const config = quickstartConfig(domain, zoneId);
+  const { DelegationSet } = aws<{ DelegationSet: { NameServers: string[] } }>("route53", "get-hosted-zone", "--id", zoneId);
+  const publicServers = await resolveNs(domain).catch(() => []);
+  if (!isDeepStrictEqual(publicServers.map(dnsName).sort(), DelegationSet.NameServers.map(dnsName).sort())) {
+    throw new Error("Public DNS does not delegate the domain to this hosted zone. Verify delegation before deploying.");
+  }
+
+  const dir = "cdk.out-private/domain-setup";
+  const path = `${dir}/${account}.json`;
+  const saved = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+  if (saved !== undefined && !isDeepStrictEqual(parseConfig(saved), config)) {
+    throw new Error("The generated config belongs to a different setup or was edited. Use the advanced deployment instructions.");
+  }
+  const prior = describeStack(stack);
+  const describeRules = () => aws<ReceiptRules>("ses", "describe-receipt-rule-set", "--rule-set-name", ruleSet);
+  if (prior) {
+    const url = prior.Outputs?.find(({ OutputKey }) => OutputKey === "StudentUrl")?.OutputValue;
+    if (url !== `https://${config.webDomain}` || !saved) {
+      throw new Error("An existing stack is not managed by this quick setup. Use its original deployment configuration.");
+    }
+  } else {
+    const { ResourceRecordSets } = aws<{ ResourceRecordSets: { Name: string }[] }>(
+      "route53", "list-resource-record-sets", "--hosted-zone-id", zoneId);
+    if (ResourceRecordSets.some(({ Name }) => [config.webDomain, config.mailDomain].some((host) =>
+      dnsName(Name) === host || dnsName(Name).endsWith(`.${host}`)))) {
+      throw new Error("The default mailbox subdomains already have DNS records. Use the advanced deployment instructions.");
+    }
+    const { RuleSets } = aws<{ RuleSets: { Name: string }[] }>("ses", "list-receipt-rule-sets");
+    if (RuleSets.some(({ Name }) => Name === ruleSet)) {
+      throw new Error("The default SES receipt rule set already exists. Use the advanced deployment instructions.");
+    }
+  }
+  const active = () => aws<ReceiptRules>("ses", "describe-active-receipt-rule-set");
+  const current = active();
+  if (!prior && current.Metadata) {
+    throw new Error("SES already has an active receipt rule set. Use the advanced deployment instructions to preserve mail delivery.");
+  }
+  assertReceiptSet(current, config.mailDomain, false);
+
+  if (!prior) {
+    process.umask(0o077);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    if (saved === undefined) writeFileSync(path, `${JSON.stringify(config, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+    const run = (command: string, args: string[]) => execFileSync(command, args, { stdio: "inherit" });
+    if (!describeStack("CDKToolkit")) run("npx", ["--no-install", "cdk", "bootstrap", `aws://${account}/${region}`]);
+    run("npm", ["run", "build"]);
+    const assembly = `${dir}/${account}-assembly`;
+    run("npx", ["--no-install", "cdk", "synth", "--strict", "--quiet", "-c", `config=${path}`, "--output", assembly]);
+    run("npx", ["--no-install", "cdk", "diff", stack, "--app", assembly]);
+    run("npx", ["--no-install", "cdk", "deploy", stack, "--app", assembly, "--require-approval", "broadening",
+      "--outputs-file", `${dir}/${account}-outputs.json`]);
+  }
+
+  assertReceiptSet(describeRules(), config.mailDomain, true);
+  const beforeActivation = active();
+  assertReceiptSet(beforeActivation, config.mailDomain, false);
+  if (!beforeActivation.Metadata) {
+    aws("ses", "set-active-receipt-rule-set", "--rule-set-name", ruleSet);
+  }
+  assertReceiptSet(active(), config.mailDomain, true);
+  console.log(`Deployed https://${config.webDomain} and verified the dedicated SES receipt rule set is active.`);
+  console.log("Wait for SES DKIM and DNS propagation before testing mail. Production sending access is subject to AWS approval.");
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const domain = process.argv[2]?.toLowerCase().replace(/\.$/, "");
+  if (process.argv.length !== 3 || !domain) {
+    console.error("Usage: npm run deploy:mailbox -- example.edu");
+    process.exitCode = 1;
+  } else {
+    try {
+      quickstartConfig(domain, "ZEXAMPLE");
+      await deploy(domain);
+    } catch (error) {
+      console.error(error instanceof Error && !("stderr" in error) && !("status" in error)
+        ? error.message : "Deployment command failed. Check your AWS credentials, permissions, and the CDK terminal output.");
+      process.exitCode = 1;
+    }
+  }
+}

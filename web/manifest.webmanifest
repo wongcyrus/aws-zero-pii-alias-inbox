@@ -1,0 +1,11 @@
+{
+  "name": "AWS SES Alias Inbox",
+  "short_name": "Alias Inbox",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "icons": [
+    { "src": "/logo.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

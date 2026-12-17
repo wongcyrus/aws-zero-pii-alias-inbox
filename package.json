@@ -1,0 +1,52 @@
+{
+  "name": "aws-ses-alias-inbox",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run build",
+    "test": "tsx --test test/*.test.ts",
+    "test:browser": "npm run build && tsx --test test/chrome.integration.ts",
+    "synth": "npm run build && cdk synth --strict",
+    "deploy:mailbox": "tsx scripts/deploy-mailbox.ts",
+    "import-allowlist": "tsx scripts/import-allowlist.ts",
+    "export-allowlist": "tsx scripts/export-allowlist.ts"
+  },
+  "dependencies": {
+    "@aws-crypto/sha256-js": "^5.2.0",
+    "@aws-sdk/client-dynamodb": "^3.968.0",
+    "@aws-sdk/client-kms": "^3.968.0",
+    "@aws-sdk/client-s3": "^3.968.0",
+    "@aws-sdk/client-secrets-manager": "^3.1192.0",
+    "@aws-sdk/client-sesv2": "^3.968.0",
+    "@aws-sdk/client-sqs": "^3.1192.0",
+    "@aws-sdk/credential-provider-node": "^3.968.0",
+    "@aws-sdk/lib-dynamodb": "^3.968.0",
+    "@scure/bip39": "^2.0.1",
+    "@simplewebauthn/browser": "^13.2.2",
+    "@simplewebauthn/server": "^13.2.2",
+    "@smithy/protocol-http": "^5.3.8",
+    "@smithy/signature-v4": "^5.3.8",
+    "aws-cdk-lib": "^2.237.0",
+    "constructs": "^10.4.0",
+    "csv-parse": "^7.0.3",
+    "mailparser": "^3.9.4",
+    "parse5": "^8.0.0",
+    "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@types/aws-lambda": "^8.10.152",
+    "@types/mailparser": "^3.4.6",
+    "@types/node": "^22.15.0",
+    "@types/web-push": "^3.6.4",
+    "aws-cdk": "^2.1100.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.0"
+  }
+}

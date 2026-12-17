@@ -1,0 +1,21 @@
+{
+  "zoneId": "Z00000000000000000000",
+  "zoneName": "example.edu",
+  "webDomain": "mailbox.example.edu",
+  "mailDomain": "inbox.example.edu",
+  "schoolDomains": ["students.example.edu"],
+  "schoolEmailRecovery": false,
+  "schoolEmailOtp": false,
+  "captchaProtection": true,
+  "manageSenderDmarc": false,
+  "webPush": false,
+  "senders": [
+    {
+      "domain": "login.example.org",
+      "label": "Classroom app",
+      "linkHosts": ["login.example.org"],
+      "linkPathPrefixes": ["/auth/verify"],
+      "codeLength": 6
+    }
+  ]
+}

@@ -1,0 +1,196 @@
+# AWS SES Alias Inbox
+
+![AWS SES Alias Inbox logo](web/logo.svg)
+
+A receive-only, passkey-protected inbox built on Amazon Simple Email Service (Amazon SES). Use a stable random alias with outside services instead of giving them your usual email address. The inbox displays approved verification emails for up to 15 minutes; the alias stays the same.
+
+Amazon SES receives mail sent to an alias and sends invitations, sign-in codes, and alias copies to approved addresses. The inbox itself does not let users send or reply to email.
+
+Enrollment is administrator-managed: administrators import approved email addresses and invite users. The system processes those addresses during upload and verification, but the application database stores a KMS-generated HMAC instead of the address.
+
+**Need to match an alias to an invited address?** Follow [Get the email mapping (admin only)](#get-the-email-mapping-admin-only).
+
+**Want to see how it works?** See the [AWS architecture and flow diagrams](docs/architecture.md) for deployment, invitations, sign-in, roster export, and mail expiry.
+
+**Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, and the WAF pricing change.
+
+## Run locally
+
+Use Node.js 22 or later. These checks do not contact AWS:
+
+```sh
+npm ci
+npm run typecheck
+npm test
+CDK_DEFAULT_ACCOUNT=111111111111 npm run synth -- -c config=mailbox.config.example.json --quiet
+```
+
+Tests check the synthesized infrastructure and exercise the allowlist and verification handlers with simulated AWS responses. They do not prove live SES delivery or browser passkey compatibility.
+
+Run `npm run test:browser` for a headless Chrome integration test. Install Google Chrome or set `CHROME_BIN` to a compatible Chrome/Chromium executable. The test serves the built app on loopback and uses a virtual WebAuthn authenticator, synthetic addresses, and in-memory AWS responses. It covers CSV import, invitation and alias-copy email contents, passkey and school-code sign-in, roster export, inbound code/link extraction and expiry, recovery, and revocation. It does not contact AWS or send real mail.
+
+## Deploy
+
+Keep real domain names, hosted zone IDs, and approved sender domains in the ignored `mailbox.config.json` or `config/private/`. Only commit the placeholder example. CDK templates, diffs, and deployment outputs can contain these details; keep them local and out of shared logs, issues, and pull requests.
+
+### Quick setup: provide only your domain
+
+With Node.js 22+, AWS CLI v2, `npm ci` already run, and an authenticated deployment profile, run:
+
+```sh
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu
+```
+
+In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://mailbox.example.edu` with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`.
+
+Quick setup is for unused subdomains and an account with no existing SES receiving setup in `us-east-1`. It stops on conflicts rather than replacing DNS, an active rule set, or a stack installed through the advanced path. If your domain isn't already delegated to Route 53, [set up its public hosted zone](#if-you-dont-have-a-public-hosted-zone) first. Use an AWS Region/account that meets your school's data location requirements.
+
+The default invitation domain is exactly `example.edu`, and the only approved inbound sender is the project's own SES sender for the six-digit test below. For other student email domains or external services, copy the generated config to `mailbox.config.json`, customize those policies, and deploy using the advanced path thereafter. Rerunning quick setup checks or resumes SES activation; it does not redeploy an existing stack. AWS still controls SES production sending approval; the sandbox restricts outbound invitations to verified recipients. Wait for DKIM and DNS propagation, then import your roster and run the live inbound test before relying on the inbox.
+
+### Advanced deployment
+
+1. Copy `mailbox.config.example.json` to `mailbox.config.json` and enter the existing public Route 53 hosted zone ID and name, two unused subdomains, exact school email domains, and approved sender profiles. This stack deploys in `us-east-1` for the CloudFront certificate and SES receiving. Check school data location requirements before deploying.
+2. Check the [active SES receipt rule set](https://docs.aws.amazon.com/ses/latest/APIReference/API_DescribeActiveReceiptRuleSet.html) in that account and Region. If it already handles other domains, put its name in `activeReceiptRuleSet` and make sure no existing rule or catch-all matches the new inbox subdomain. Otherwise, use a dedicated receiving account. The application adds a rule only for the inbox subdomain and does not change the active rule set. It does not change the parent domain's MX record.
+3. Use your AWS profile, bootstrap if necessary, then review the changes:
+
+   ```sh
+   export AWS_PROFILE=your-profile
+   npx cdk bootstrap aws://YOUR_ACCOUNT_ID/us-east-1
+   npm run build
+   npx cdk synth --strict -c config=mailbox.config.json
+   npx cdk diff -c config=mailbox.config.json
+   npx cdk deploy -c config=mailbox.config.json
+   ```
+
+4. If you did not specify an existing active rule set, check again that the Region has no active mail setup before activating the newly created one:
+
+   ```sh
+   aws ses describe-active-receipt-rule-set --region us-east-1
+   aws ses set-active-receipt-rule-set --region us-east-1 --rule-set-name student-mailbox
+   ```
+
+   Wait for SES domain verification and DKIM DNS propagation. Obtain [SES production sending access](https://docs.aws.amazon.com/ses/latest/dg/request-production-access.html) for verification emails to arbitrary allowlisted school recipients; sending sandbox restrictions still apply. Configure alarm notifications and run a test with an actual school inbox and a supported sender before the first class.
+
+An approved sender profile matches an authenticated From domain and requires SES DMARC, spam, and virus checks to pass. A sender pattern like `*.example.org` matches subdomains, not `example.org` itself. Use wildcards only when you trust all matching senders. An exact match wins over a wildcard; otherwise, the most specific wildcard wins. For links, specify exact HTTPS hosts and paths; a path ending in `/` permits that subtree. Choose only dedicated authentication endpoints, not general redirect or link-tracking endpoints. Codes must be accompanied by a verification, sign-in, or similar label. Unsupported templates are discarded rather than displayed as raw email.
+
+When a message contains a supported code or link, the inbox displays its original subject and plain-text body for up to 15 minutes. If an email only has an HTML body, the parser converts it to plain text. Formatting and images are not displayed, and no remote images or attachments are loaded. Long text is clipped, and any personal details included by the sender can be visible in that text. Only an extracted link that passes the sender's allowlist is clickable.
+
+### Optional browser notifications
+
+Set `"webPush": true` in your private config and redeploy to enable opt-in Web Push. In a supported browser, sign in, select **Manage** next to **Notifications**, and choose **Enable notifications on this device**. On iPhone and iPad, add the inbox to the Home Screen first and open it from there. Use notifications only on personal devices: signing out does not stop them. To turn them off, use the same section on that device or block notifications in browser settings.
+
+The browser shows a generic **New mail in your Alias Inbox** alert. It opens the inbox but never includes the alias, sender, verification code, or reset link. AWS stores the browser subscription against the internal account ID, not a real email address or phone number. Each account can enable up to five devices; registrations expire after 90 days and can be enabled again. Revocation and passkey recovery make old subscriptions ineligible. Browser push delivery is best-effort; AWS bills separately for the queue, Lambda, device table, secret, and related usage. Web Push uses service-managed encryption and does not add a customer-managed KMS key. The existing roster HMAC key is separate and unchanged. Do not rotate or replace the VAPID seed without planning to re-enroll devices.
+
+For a live check, enable notifications on a personal test device, close the inbox tab, and send a [supported test message](#live-inbound-test-with-the-projects-ses-sender) to an active alias. Confirm the generic alert opens the inbox and shows no message contents itself. Turn off notifications and repeat; the code should still reach the inbox without an alert.
+
+### Live inbound test with the project's SES sender
+
+1. If your mail subdomain is dedicated to this project and has no existing DMARC record, set `manageSenderDmarc` to `true` in the private config and deploy. CDK adds a Route 53 TXT record at `_dmarc.<mailDomain>` with `v=DMARC1; p=quarantine`. It does not change the parent domain. If you already manage a DMARC record for the mail subdomain elsewhere, leave this setting off and maintain that record in its current stack or DNS configuration. Never create two DMARC records at the same name.
+2. Verify that the TXT record resolves publicly and that the SES sending identity has successful DKIM signing. To send from `verify@<mailDomain>`, add an exact approved sender profile for `<mailDomain>` with a `codeLength` of `6` if it isn't already covered. **An allowlisted From domain alone is not enough:** SES can report DMARC `GRAY` when the domain has no DMARC policy or uses `p=none`, and the admission Lambda requires `PASS`.
+3. Use SES to send a plain-text message with a subject and `Your verification code is: 123456` from that verified sender to an **active** alias. Open **Your inbox** as that alias's owner and confirm that its subject, text, and code appear, then disappear 15 minutes after receipt. SES accepting the outbound send does not prove inbound admission.
+
+### If you don't have a public hosted zone
+
+1. In Route 53, choose **Hosted zones → Create hosted zone**. Enter the domain you own and select **Public hosted zone**. Use an existing public zone if you find one in the correct AWS account; do not create a duplicate.
+2. Before changing nameservers at your registrar, copy or import existing DNS records from your previous provider into the new zone. Keep the new zone's own apex NS and SOA records. Plan the migration separately if your domain uses DNSSEC. Then set the registrar's nameservers to the four assigned by Route 53 and verify delegation and existing mail locally before deployment.
+3. Put the new hosted zone ID in your ignored config's `zoneId`. Check `aws ses describe-active-receipt-rule-set --region us-east-1 --query Metadata.Name --output text`. If there is an active set, put its name in `activeReceiptRuleSet` so CDK adds to it rather than creating a separate set. These are private deployment values.
+
+## Import and revoke
+
+Use an authorized teacher or staff AWS IAM/SSO role. Grant it only `execute-api:Invoke` on the `AllowlistInvokeArn` stack output; no direct access to DynamoDB, S3, or KMS is needed. The importer signs requests to the `AllowlistEndpoint` output and never sends the file to any other endpoint.
+
+```csv
+email
+example.student@students.example.edu
+```
+
+```sh
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT'
+npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --invite
+npm run import-allowlist -- selected-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --resend-invite
+npm run import-allowlist -- leaving-students.csv 'ALLOWLIST_ENDPOINT_OUTPUT' --revoke
+```
+
+CSV uploads reserve aliases and are idempotent. They report status by row without exposing aliases or listing students. Use `--invite` to reserve the batch first, then send seven-day enrollment invitations to students who haven't activated their mailbox. The API allows one invitation per school domain every ten seconds across all batches. The CLI waits on the teacher's computer between single-recipient requests; AWS Lambda processes each request and Amazon SES sends the email. Keep the command running until it finishes. If interrupted, rerun `--invite`: it skips students with a current invitation attempt. If delivery could not be confirmed or a student needs another copy before expiry, use `--resend-invite` on a CSV containing only those students. The school can still delay or quarantine mail, so test a small batch first.
+
+### One classroom address per school email
+
+The first import atomically reserves one random five-word alias for the school address. Repeated rows, overlapping class rosters, and concurrent imports reuse the same account and alias. The lookup is a KMS-generated HMAC of the school address after trimming whitespace and converting to lowercase. The domain must match a configured school domain exactly; dots and `+` suffixes are not collapsed.
+
+The rule is **one alias per school email, not one alias per person**. If the school gives a student two eligible addresses, the app cannot tell that they belong to the same person. Import only the official address from the roster. Students cannot create aliases themselves, and signing in, adding a passkey, or recovering access does not create another alias.
+
+The app does not save the CSV; handle the source file under the school's data policy. Revocation blocks new mail and future sign-ins and invalidates existing sessions. Re-import does not re-enable a revoked address or recycle its alias. Check for reassigned school addresses before imports and disable old mappings before the school reassigns an address.
+
+## Get the email mapping (admin only)
+
+There is no export button on the student site. A roster admin runs the read-only export from a terminal and shares the resulting CSV privately with the teacher. The export does not send emails, change accounts, or list the full database. It looks up only the school addresses in your input file.
+
+1. Reuse the original import CSV or make `class-roster.csv` with an `email` header and one official school address per row:
+
+   ```csv
+   email
+   example.student@students.example.edu
+   ```
+
+2. From the project root, sign in with the roster admin AWS profile. It needs `execute-api:Invoke` on the `AllowlistExportInvokeArn` stack output, which is separate from permission to import students. If you have the local deployment outputs file, run:
+
+   ```sh
+   npm run export-allowlist -- class-roster.csv \
+     "$(node -p 'require("./cdk.out-private/deployment-outputs.json").StudentMailbox.AllowlistExportEndpoint')" \
+     class-map.csv
+   ```
+
+   If you don't have that file, get `AllowlistExportEndpoint` from **CloudFormation > StudentMailbox > Outputs** in `us-east-1`, or ask the stack administrator for it if you can't view the stack. Pass that URL as the second argument. Use the export URL, not `AllowlistEndpoint` or the student website.
+
+3. Open `outputs/class-map.csv`. The columns are `temporary_email`, `school_email`, and `status`. The file includes reserved (`pending`) and claimed (`active`) addresses; unknown or revoked addresses are skipped. Rerun the same command to refresh the file. A successful export replaces the existing mapping; a failed fetch leaves the previous CSV unchanged. Reopen or refresh the CSV in your spreadsheet to see the latest statuses.
+
+4. In Excel, import the CSV into a sheet named `class-map`. If cell `A2` on another sheet contains the student's temporary address, use this exact-match lookup to get the school address:
+
+   ```excel
+   =VLOOKUP(A2,'class-map'!$A:$B,2,FALSE)
+   ```
+
+This file identifies students. Keep it in approved, access-controlled school storage, share it only with the relevant teacher, and don't upload it to services where students use their aliases. Delete it when no longer needed under the school's policy.
+
+## Student access
+
+Use your **school email** to receive the teacher's invitation and optional sign-in codes. Give classroom services your **random mailbox address**, not your school email.
+
+See the [sign-in sequence diagram](docs/architecture.md#passkey-and-email-code-sign-in) for what the browser, device, and server do in each flow.
+
+```text
+Administrator CSV import -> reserves one alias -> sends the invitation
+    |
+    +-- Set up a passkey: open invitation -> create passkey -> open mailbox
+    |   Next time: Sign in with a passkey -> choose saved passkey -> open mailbox
+    |
+    +-- If enabled: Sign in with an email code -> request code
+        Invited email address -> receive code -> enter it in the same tab
+        Unknown or uninvited address -> no email, same on-screen message
+```
+
+### Passkey setup and sign-in
+
+Only staff can issue enrollment invitations. A teacher's invitation is tied to the reserved account, is single-use, and expires after seven days. The setup page asks for the original school address and checks any address supplied against the account. Treat the invitation link as a credential: it is not protected by a second, fresh email code. Do not forward it.
+
+The passkey is bound to the mailbox website. The server stores its credential ID and public key against an internal account ID; the password manager can display the alias as its label. **Sign in with a passkey** verifies a signed challenge and opens the account linked to the saved credential. It ignores the school-email input and sends no email. Without a valid saved passkey, this button cannot sign the student in. Passkey sessions last eight hours.
+
+Students can add a backup passkey or use a one-time printed recovery code to register a replacement and invalidate old passkeys and sessions. The setup flow can email a copy of the classroom address to the matching school inbox. A signed-in student can also request a copy; this email contains the address and site URL, not a sign-in link or recovery credential.
+
+### Email code sign-in
+
+With `schoolEmailOtp` enabled, only addresses invited by an administrator can receive a sign-in code. **Send me a sign-in code** requests an eight-digit code for that account. The same on-screen message appears whether a code was sent or not, so it does not reveal who is invited or confirm delivery. The code is single-use, expires in five minutes, permits at most five guesses, and must be entered in the same tab as the request. The server limits sends to once per minute and five times per clock hour per account. The configuration names and the export's `school_email` column keep their existing spelling for compatibility; they apply to any configured organization, not just schools.
+
+A successful first sign-in by code activates the already reserved alias. The student can add their first passkey later, but a code cannot replace an existing passkey. Code sessions last one hour and give access to the classroom inbox, so anyone who controls the corresponding school inbox can use this fallback. This is separate from `schoolEmailRecovery`, which permits resetting classroom passkeys and is off by default. For students invited before code sign-in was introduced, rerun `--invite` to enable eligibility without changing the alias or resending an invitation to an active account.
+
+## Privacy and message retention
+
+School addresses go to SES when sending invitations, sign-in codes, or alias copies. The application's database keeps the HMAC mapping, not the raw address. That mapping is pseudonymous, not anonymous. Services that use classroom aliases do not receive school addresses from the application.
+
+The API hides messages 15 minutes after SES receipt. A five-minute cleanup job physically removes expired items and orphaned raw mail; S3 lifecycle and DynamoDB TTL are fallbacks, not minute-level guarantees. Raw MIME is encrypted, unversioned, and normally deleted as soon as processing completes. Neither raw mail nor extracted messages are backed up. Durable account data and the KMS HMAC key are retained on stack deletion. Plan a key migration or a fresh import before retiring the HMAC key; historical HMACs cannot be rederived without the original school addresses.
+
+## AWS WAF CAPTCHA
+
+Set `captchaProtection` to `true` to protect the CloudFront site. Every email-code send request requires a valid AWS WAF CAPTCHA token, starting with the first request. Select **Verify you are human** to open the puzzle in a new tab. After solving it, choose **Continue to email sign-in** to open the email field directly, or return to the original tab. If verification expires while entering an address, the field stays visible, but sending is disabled until verification succeeds again. WAF accepts a solved token for five minutes, so it may not show a new puzzle during that time. The separate email-recovery send route, if enabled, is challenged only during bursts (30 requests per IP per five-minute window). Passkey sign-in and the IAM-only staff routes aren't challenged. Request sampling is off; WAF publishes counts to CloudWatch instead.
+
+When enabling this on an existing live stack, deploy first with `-c stageEdgeOrigin=true` and verify the site still serves `/api/config` through CloudFront. Then deploy without that flag. This stages the CloudFront origin header before the student API starts requiring it. In the final state, direct student API calls without the shared origin proof return `403`; the staff API remains available through IAM. Treat the CloudFront origin configuration and student Lambda environment as privileged because they hold the origin proof. Standard AWS WAF and Secrets Manager charges apply.

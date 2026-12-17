@@ -1,0 +1,26 @@
+# Exact synthetic addresses from documentation and test fixtures.
+a.b+class@students.example.edu
+a..b@students.example.edu
+a@students.example.edu.attacker.example
+a@teachers.students.example.edu
+auth@service.example.org
+cedar-harbor-quartz-linen-orbit@inbox.example.edu
+example.student@students.example.edu
+fcm.googleapis.com@elsewhere.example
+login.example.org@evil.example
+missing@students.example.edu
+noreply@attacker.example
+noreply@service.example.org
+other@inbox.example.edu
+other@students.example.edu
+other@students.other.example.edu
+revoked@students.example.edu
+second@inbox.example.edu
+second@students.example.edu
+student@students.example.edu
+synthetic-1@service.example.org
+unknown@elsewhere.example
+unknown@students.example.edu
+unlisted@outside.example
+verify@inbox.example.edu
+words-go-here-for-now@inbox.example.edu

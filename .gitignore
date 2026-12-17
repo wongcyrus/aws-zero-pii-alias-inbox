@@ -1,0 +1,42 @@
+# Real deployment configuration and generated AWS metadata
+/mailbox.config*.json
+!/mailbox.config.example.json
+/config/private/
+*.local.json
+cdk.context.json
+cdk.out*/
+cdk-outputs*.json
+outputs.json
+/outputs/
+
+# Local credentials, student imports, and raw mail
+.env
+.env.*
+.aws/
+.netrc
+.git-credentials
+.npmrc
+credentials.json
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+*.csv
+*.eml
+*.mbox
+
+# Dependencies, build output, and test artifacts
+node_modules/
+/dist/
+/coverage/
+*.tsbuildinfo
+*.log
+
+# Local editor and OS files
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db

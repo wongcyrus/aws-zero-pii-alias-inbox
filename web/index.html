@@ -1,0 +1,242 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AWS SES Alias Inbox</title>
+  <link rel="icon" href="/logo.svg" type="image/svg+xml">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/logo.svg" alt="" width="44" height="44">
+        <div class="brand-text">
+          <h1>AWS SES Alias Inbox</h1>
+          <p class="subtitle">Receive-only verification inbox</p>
+        </div>
+      </div>
+      <button id="sign-out" class="btn btn-secondary btn-sm" type="button" hidden>Sign out</button>
+    </header>
+
+    <main class="stack">
+      <p id="status" class="banner" role="status" aria-live="polite" data-tone="info"></p>
+
+      <section id="human-check" class="card card-warning stack-xs" aria-labelledby="human-check-title" hidden>
+        <h2 id="human-check-title">Verification needed</h2>
+        <p class="hint">Complete the security check in a new tab, then return here and try again.</p>
+        <div class="actions">
+          <a class="btn btn-primary" href="/captcha.html" target="_blank" rel="noopener noreferrer">Verify you are human</a>
+        </div>
+      </section>
+
+      <section id="signed-out" class="stack" aria-label="Sign in options">
+        <section class="card stack-sm" aria-labelledby="sign-in-heading">
+          <div class="stack-xs">
+            <h2 id="sign-in-heading">Sign in</h2>
+            <p class="hint">Use the passkey saved on this device or in your password manager.</p>
+          </div>
+          <button id="sign-in" class="btn btn-primary btn-block" type="button">Sign in with a passkey</button>
+
+          <div id="email-signin-divider" class="divider" hidden><span>or</span></div>
+
+          <details id="school-otp" class="disclosure" hidden>
+            <summary>Sign in with an email code</summary>
+            <div class="disclosure-body stack-sm">
+              <div id="email-code-captcha" class="callout stack-xs" hidden>
+                <p class="callout-title">Step 1: Verify you are human</p>
+                <p id="email-code-captcha-help" class="hint">Opens a new tab. Complete the CAPTCHA, then return here or follow the link on that page.</p>
+                <div class="actions">
+                  <a id="email-code-verify" class="btn btn-primary" href="/captcha.html" target="_blank" rel="noopener noreferrer" aria-describedby="email-code-captcha-help">Verify you are human</a>
+                  <button id="email-code-captcha-recheck" class="btn btn-secondary" type="button" hidden>Check verification</button>
+                </div>
+              </div>
+
+              <form id="school-otp-send" class="form-stack" aria-label="Request a sign-in code" hidden>
+                <p id="otp-email-next" class="hint" hidden>Enter the email address that received your invitation to receive an 8-digit sign-in code.</p>
+                <div class="field">
+                  <label for="otp-email">Invited email address</label>
+                  <input id="otp-email" name="email" type="email" inputmode="email" maxlength="254" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="name@example.edu" enterkeyhint="send" required>
+                </div>
+                <div class="actions">
+                  <button id="otp-send" class="btn btn-primary" type="submit">Send sign-in code</button>
+                </div>
+              </form>
+
+              <form id="school-otp-check" class="form-stack" aria-label="Enter sign-in code" hidden>
+                <p class="hint">Enter the 8-digit code sent to <strong id="otp-target-email"></strong> (if invited). Codes expire in 5 minutes.</p>
+                <div class="field">
+                  <label for="school-code">Eight-digit code</label>
+                  <input id="school-code" name="code" class="code-input" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="12345678" enterkeyhint="done" required>
+                </div>
+                <div class="actions">
+                  <button id="otp-verify" class="btn btn-primary" type="submit">Sign in</button>
+                  <button id="otp-resend" class="btn btn-secondary" type="button">Resend code</button>
+                  <button id="otp-change-email" class="btn btn-ghost" type="button">Change email</button>
+                </div>
+              </form>
+            </div>
+          </details>
+        </section>
+
+        <section class="card card-subtle stack-xs" aria-labelledby="new-user-heading">
+          <h2 id="new-user-heading">First time here?</h2>
+          <p class="hint">Open your invitation email to set up a passkey. If your link has expired, ask your administrator for a new invitation.</p>
+        </section>
+
+        <section class="card card-subtle" aria-label="Account recovery">
+          <details id="recovery-disclosure" class="disclosure">
+            <summary>Lost your passkey? Recover your account</summary>
+            <div class="disclosure-body stack">
+              <form id="school-recovery" class="form-stack" aria-labelledby="email-recovery-heading" hidden>
+                <div class="stack-xs">
+                  <h3 id="email-recovery-heading">Recover by email</h3>
+                  <p class="hint">We'll email a one-time link to set up a replacement passkey if your address is eligible.</p>
+                </div>
+                <div class="field">
+                  <label for="school-email">Invited email address</label>
+                  <input id="school-email" name="email" type="email" inputmode="email" maxlength="254" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="name@example.edu" enterkeyhint="send" required>
+                </div>
+                <div class="actions">
+                  <button type="submit" class="btn btn-secondary">Send recovery link</button>
+                </div>
+              </form>
+
+              <form id="code-form" class="form-stack" aria-labelledby="code-recovery-heading">
+                <div class="stack-xs">
+                  <h3 id="code-recovery-heading">Use a saved recovery code</h3>
+                  <p class="hint">Enter the one-time recovery code you saved when you set up your passkey.</p>
+                </div>
+                <div class="field">
+                  <label for="code">Recovery code</label>
+                  <div class="input-with-action">
+                    <input id="code" name="code" type="password" maxlength="43" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" enterkeyhint="done" required>
+                    <button id="toggle-code" class="btn btn-ghost btn-sm" type="button" aria-pressed="false" aria-controls="code">Show</button>
+                  </div>
+                </div>
+                <div class="actions">
+                  <button type="submit" class="btn btn-secondary">Set up a new passkey</button>
+                </div>
+              </form>
+            </div>
+          </details>
+        </section>
+      </section>
+
+      <section id="verification" class="card stack-sm" aria-labelledby="verification-heading" hidden>
+        <div class="stack-xs">
+          <h2 id="verification-heading">Set up your passkey</h2>
+          <p class="hint">Enter the email address that received this invitation. Once you create a passkey, we'll send a copy of your alias to that address.</p>
+        </div>
+        <form id="finish-verification" class="form-stack" aria-labelledby="verification-heading">
+          <div class="field">
+            <label for="verification-email">Invited email address</label>
+            <input id="verification-email" name="email" type="email" inputmode="email" maxlength="254" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="name@example.edu" enterkeyhint="done" required>
+          </div>
+          <div class="actions">
+            <button type="submit" class="btn btn-primary">Create passkey</button>
+          </div>
+        </form>
+        <div class="actions">
+          <button id="invitation-otp" class="btn btn-secondary" type="button" hidden>Use an email code instead</button>
+          <button id="verification-cancel" class="btn btn-ghost" type="button">Back to sign in</button>
+        </div>
+      </section>
+
+      <section id="signed-in" class="stack" aria-label="Your inbox" hidden>
+        <section id="recovery" class="card card-warning stack-sm" aria-labelledby="recovery-title" hidden>
+          <div class="stack-xs">
+            <h2 id="recovery-title">Save your recovery code</h2>
+            <p class="hint">Copy or print this code somewhere safe now. It won't be shown again and lets you recover access if you lose your passkey.</p>
+          </div>
+          <div class="code-box"><code id="recovery-value"></code></div>
+          <div class="actions">
+            <button id="copy-recovery" class="btn btn-primary" type="button">Copy recovery code</button>
+            <button id="hide-recovery" class="btn btn-secondary" type="button">I saved it</button>
+          </div>
+        </section>
+
+        <section class="card alias-card stack-xs" aria-labelledby="alias-heading">
+          <div class="stack-xs">
+            <h2 id="alias-heading">Your alias address</h2>
+            <p class="hint">Give this address to outside services instead of your usual email.</p>
+          </div>
+          <div class="alias-bar">
+            <p id="alias" class="alias-value"></p>
+            <button id="copy-address" class="btn btn-primary btn-sm" type="button">Copy address</button>
+          </div>
+        </section>
+
+        <section id="verification-emails" class="card stack-sm" aria-labelledby="verification-emails-title">
+          <div class="card-header">
+            <div class="stack-xs">
+              <h2 id="verification-emails-title">Verification emails</h2>
+              <p class="mail-expiry">Messages disappear 15 minutes after arrival.</p>
+            </div>
+            <button id="refresh-inbox" class="btn btn-secondary btn-sm" type="button">Refresh</button>
+          </div>
+          <div id="empty" class="empty-state">
+            <p class="empty-title">No new verification messages</p>
+            <p class="hint">Incoming messages appear here automatically every few seconds.</p>
+          </div>
+          <div id="messages" class="stack-sm"></div>
+        </section>
+
+        <section id="account-settings" class="card stack-xs" aria-labelledby="settings-heading">
+          <h2 id="settings-heading">Settings &amp; security</h2>
+
+          <details id="push-settings" class="settings-item" hidden>
+            <summary>
+              <span class="settings-label">Notifications</span>
+              <span id="push-state" class="pill" data-state="checking">Checking</span>
+            </summary>
+            <div class="settings-body stack-xs">
+              <p class="hint">Get a generic browser alert when new mail arrives. Alerts stay on after sign-out, so use only on personal devices.</p>
+              <p id="push-ios-help" class="hint" hidden>On iPhone or iPad, add this inbox to your Home Screen and open it from there to enable alerts.</p>
+              <p id="push-status" class="inline-status" role="status"></p>
+              <div class="actions">
+                <button id="push-enable" class="btn btn-primary btn-sm" type="button" hidden>Enable notifications on this device</button>
+                <button id="push-disable" class="btn btn-secondary btn-sm" type="button" hidden>Turn off notifications on this device</button>
+                <button id="push-retry" class="btn btn-secondary btn-sm" type="button" hidden>Retry</button>
+              </div>
+            </div>
+          </details>
+
+          <details id="passkey-settings" class="settings-item">
+            <summary>
+              <span class="settings-label">Passkeys</span>
+            </summary>
+            <div class="settings-body stack-xs">
+              <p id="passkey-help" class="hint">Add another device or password manager as a backup passkey.</p>
+              <div class="actions">
+                <button id="add-passkey" class="btn btn-secondary btn-sm" type="button">Add a backup passkey</button>
+              </div>
+            </div>
+          </details>
+
+          <details id="alias-copy-settings" class="settings-item">
+            <summary>
+              <span class="settings-label">Email me my alias</span>
+            </summary>
+            <div class="settings-body">
+              <form id="address-copy" class="form-stack" aria-label="Email a copy of your alias">
+                <p class="hint">Send a reminder email with your alias address and the link to this inbox.</p>
+                <div class="field">
+                  <label for="copy-email">Invited email address</label>
+                  <input id="copy-email" name="email" type="email" inputmode="email" maxlength="254" autocomplete="email" autocorrect="off" autocapitalize="none" spellcheck="false" placeholder="name@example.edu" enterkeyhint="send" required>
+                </div>
+                <div class="actions">
+                  <button type="submit" class="btn btn-secondary btn-sm">Send me a copy</button>
+                </div>
+              </form>
+            </div>
+          </details>
+        </section>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
