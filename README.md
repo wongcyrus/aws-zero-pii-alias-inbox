@@ -13,8 +13,8 @@ Enrollment is administrator-managed: administrators import approved email addres
 **Want to see how it works?** See the [AWS architecture and flow diagrams](docs/architecture.md) for deployment, invitations, sign-in, roster export, mail expiry, and the Zero-PII AI Email Concierge.
 
 **Looking for the AWS Builder Center blog series?**
-- [Part 1: Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](docs/blog-part1-zero-pii-alias-inbox.md)
-- [Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0](docs/blog-part2-ai-email-concierge.md) (inspired by [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/))
+- **Part 1:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless) ([Markdown source](docs/blog-part1-zero-pii-alias-inbox.md))
+- **Part 2:** [Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents) ([Markdown source](docs/blog-part2-ai-email-concierge.md), inspired by [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/))
 - [Full combined single-page article](docs/aws-tech-blog.md)
 
 **Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, Bedrock concierge estimates, and the WAF pricing change.

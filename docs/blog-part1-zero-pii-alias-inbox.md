@@ -2,7 +2,7 @@
 
 ![Part 1: Closed-Loop Zero-PII Alias Inbox on Amazon SES Cover](https://raw.githubusercontent.com/wongcyrus/aws-zero-pii-alias-inbox/main/docs/images/blog-cover-part1-1200x630.jpg)
 
-> **Series:** AWS Zero-PII Alias Inbox — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Hands-On with Amazon Ergo 1.0 — Zero-PII AI Email Concierge](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/blog-part2-ai-email-concierge.md)
+> **Series:** AWS Zero-PII Alias Inbox — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Hands-On with Amazon Ergo 1.0 — Zero-PII AI Email Concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)
 
 Tags: `Amazon SES`, `AWS Serverless`, `Security`, `Identity & Compliance`, `AWS CDK`
 
@@ -75,7 +75,7 @@ Public web traffic, IAM-authenticated staff operations, inbound verification mai
    - `MailProcessor` converts staged mail (≤256 KB) to safe plain text using `mailparser` and `html-to-text`, deletes the S3 object immediately, stores the message in `ShortLivedMessages` for 15 minutes, and optionally enqueues `{ id, expiresAt }` to **Amazon SQS** for payload-free **Web Push** alerts (never leaking codes or senders to push relays).
    - **Amazon EventBridge** runs `Cleanup` every 5 minutes to purge expired messages and orphaned S3 objects.
 4. **Zero-PII AI Email Concierge Plane (`concierge-only` / `both`):**
-   - Covered in depth in **[Part 2](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/blog-part2-ai-email-concierge.md)**—lets users email `helper@inbox.example.edu` directly from their school inbox without logging in.
+   - Covered in depth in **[Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)**—lets users email `helper@inbox.example.edu` directly from their school inbox without logging in.
 
 ---
 
@@ -162,4 +162,4 @@ Full unit breakdown: [docs/costs.md on GitHub](https://github.com/wongcyrus/aws-
 
 ## Next: Part 2 — Zero-login AI Email Concierge
 
-What if students never have to open a browser or sign into the portal at all? In **[Part 2: Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/blog-part2-ai-email-concierge.md)**, we put AWS's newly launched **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, 1.1T MoE on AWS Trainium3 with Zero Data Retention) into production alongside **Amazon Nova 2 Lite**, automatic **`nova2-ergo-fallback`** capability escalation, and managed **Amazon Bedrock Guardrails**—covering spoofing prevention under `DMARC p=none`, prompt-injection and anti-abuse defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.
+What if students never have to open a browser or sign into the portal at all? In **[Part 2: Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)**, we put AWS's newly launched **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, 1.1T MoE on AWS Trainium3 with Zero Data Retention) into production alongside **Amazon Nova 2 Lite**, automatic **`nova2-ergo-fallback`** capability escalation, and managed **Amazon Bedrock Guardrails**—covering spoofing prevention under `DMARC p=none`, prompt-injection and anti-abuse defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.

@@ -2,11 +2,11 @@
 
 ![Part 2: Zero-PII AI Email Concierge with Amazon Ergo 1.0 Cover](https://raw.githubusercontent.com/wongcyrus/aws-zero-pii-alias-inbox/main/docs/images/blog-cover-part2-1200x630.jpg)
 
-> **Series:** AWS Zero-PII Alias Inbox — **Part 2 of 2** (Amazon Ergo 1.0, Strands Agents, Security Guardrails & Cost Optimization) · [Read Part 1: Closed-Loop Architecture, Rotation & Web Portal](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/blog-part1-zero-pii-alias-inbox.md)
+> **Series:** AWS Zero-PII Alias Inbox — **Part 2 of 2** (Amazon Ergo 1.0, Strands Agents, Security Guardrails & Cost Optimization) · [Read Part 1: Closed-Loop Architecture, Rotation & Web Portal](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless)
 
 Tags: `Amazon Ergo`, `Amazon Bedrock`, `Amazon SES`, `Strands Agents`, `Trainium3`, `Amazon Nova 2`, `AWS Serverless`, `Security`
 
-In [Part 1](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/blog-part1-zero-pii-alias-inbox.md), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with 15-minute retention and lockout-free rotation.
+In [Part 1](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with 15-minute retention and lockout-free rotation.
 
 Then two exciting things came together:
 
@@ -213,7 +213,7 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-on
 ## References & Source Code
 
 - **Source Code (Open Source):** [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
-- **Part 1 of this series:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/blog-part1-zero-pii-alias-inbox.md)
+- **Part 1 of this series:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless)
 - **Agent Design & Threat Matrix:** [docs/architecture.md on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/architecture.md#ai-email-concierge-agent-design--defense-in-depth-protection)
 - **Amazon Ergo 1.0 on AWS:** [aws.amazon.com/products/ergo](https://aws.amazon.com/products/ergo/) · [Open Weights on Hugging Face](https://huggingface.co/amazon-fmr/ergo)
 - **Inspiration (AWS Messaging & Targeting Blog):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)
