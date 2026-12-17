@@ -1,5 +1,5 @@
 {
-  "name": "aws-ses-alias-inbox",
+  "name": "aws-zero-pii-alias-inbox",
   "version": "0.1.0",
   "private": true,
   "type": "module",

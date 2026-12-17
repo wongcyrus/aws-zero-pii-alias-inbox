@@ -1,6 +1,6 @@
-# AWS SES Alias Inbox
+# AWS Zero-PII Alias Inbox
 
-![AWS SES Alias Inbox logo](web/logo.svg)
+![AWS Zero-PII Alias Inbox logo](web/logo.svg)
 
 A receive-only, passkey-protected inbox built on Amazon Simple Email Service (Amazon SES) with admin-managed per-system aliases, two-phase alias rotation, encrypted offline disaster recovery, and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents SDK** and **Amazon Bedrock (Amazon Nova 2 Lite)**. Use a distinct random alias with each outside service instead of giving them your usual email address. The inbox displays approved verification emails for up to 15 minutes; aliases are centrally managed and rotated without breaking passkeys.
 

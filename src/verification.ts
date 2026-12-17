@@ -89,9 +89,9 @@ export async function sendTeacherInvitation(email: string, pk: string, resend = 
   }
   try {
     const inviteBody = origin
-      ? `An administrator reserved an address for you on AWS SES Alias Inbox. This invitation expires in ${teacherInviteDays} days.\n\n${origin}/#verify=${token}\n\nIf email code sign-in is available and you cannot save a passkey, open ${origin}/ and choose "Sign in with an email code".`
-      : `An administrator reserved an alias address for you on AWS SES Alias Inbox.\n\nTo check your assigned aliases or recent verification codes anytime, send an email from this school address to ${conciergeAddress || verificationSender}.`;
-    await sendSchoolMail(email, "AWS SES Alias Inbox invitation", inviteBody);
+      ? `An administrator reserved an address for you on AWS Zero-PII Alias Inbox. This invitation expires in ${teacherInviteDays} days.\n\n${origin}/#verify=${token}\n\nIf email code sign-in is available and you cannot save a passkey, open ${origin}/ and choose "Sign in with an email code".`
+      : `An administrator reserved an alias address for you on AWS Zero-PII Alias Inbox.\n\nTo check your assigned aliases or recent verification codes anytime, send an email from this school address to ${conciergeAddress || verificationSender}.`;
+    await sendSchoolMail(email, "AWS Zero-PII Alias Inbox invitation", inviteBody);
     return "sent";
   } catch {
     console.warn("Invitation delivery could not be confirmed");
@@ -127,7 +127,7 @@ export async function sendEmailRecovery(email: string, pk: string) {
     throw error;
   }
   try {
-    await sendSchoolMail(email, "AWS SES Alias Inbox verification",
+    await sendSchoolMail(email, "AWS Zero-PII Alias Inbox verification",
       `Open this link to continue. It expires in 10 minutes.\n\n${origin}/#verify=${token}\n\nIf you did not request this, you can ignore this message.`);
     return "sent";
   } catch {
@@ -210,10 +210,10 @@ export async function sendAliasCopy(email: string, account: Account) {
     ? (activeEntries[0]?.[1].address ?? account.alias)
     : activeEntries.map(([id, item]) => `${systemLabel(id)}: ${item.address}`).join("\n");
   const heading = activeEntries.length <= 1
-    ? "Your AWS SES Alias Inbox address is:"
-    : "Your AWS SES Alias Inbox addresses are:";
+    ? "Your AWS Zero-PII Alias Inbox address is:"
+    : "Your AWS Zero-PII Alias Inbox addresses are:";
   try {
-    await sendSchoolMail(email, "Your AWS SES Alias Inbox address",
+    await sendSchoolMail(email, "Your AWS Zero-PII Alias Inbox address",
       `${heading}\n\n${addressText}\n\nUse the matching alias with each supported service instead of your usual email address. To read messages, open ${origin}/ and sign in. You don't need to type your alias to sign in.`);
     return "sent";
   } catch {

@@ -6,7 +6,7 @@
 
 Almost every modern application—identity providers like Amazon Cognito, cloud labs, learning portals, and third-party SaaS tools—still relies on an email address for **login, OTP, and forgot-password** flows. Yet today, a user's real email address is sensitive **Personally Identifiable Information (PII)**. Handing out real email addresses directly to every downstream system has become a serious privacy and compliance liability: every third-party app becomes another PII store, a breach in one system exposes real identities, and reusing the same email makes cross-system tracking trivial.
 
-**AWS SES Alias Inbox** solves this with a **closed-loop anonymous email authentication system** built around one clear idea: **hide real emails in one hardened place, serve only login, OTP, and forgot-password emails, make email rotation effortless when needed—and optionally let users chat with a Zero-PII AI Email Concierge right from their existing inbox without ever logging into a web portal**.
+**AWS Zero-PII Alias Inbox** ([GitHub repository](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) solves this with a **closed-loop anonymous email authentication system** built around one clear idea: **hide real emails in one hardened place, serve only login, OTP, and forgot-password emails, make email rotation effortless when needed—and optionally let users chat with a Zero-PII AI Email Concierge right from their existing inbox without ever logging into a web portal**.
 
 - **Zero PII in downstream systems:** Every connected app (such as an Amazon Cognito User Pool using `EMAIL_OTP`, password reset, and passkeys) never sees a user's real email address—only an admin-assigned, random five-word alias unique to that specific system.
 - **Purpose-built for login, OTP, and forgot-password only:** Rather than running a permanent webmail server, the inbox is strictly receive-only, converts approved emails to safe plain text, and automatically deletes every message **15 minutes after receipt**.
@@ -40,7 +40,7 @@ A natural question is: *why not federate every application through a single SAML
 - **No central IdP access or approval:** Individual teams, instructors, or project owners rarely have administrative access or IT approval to register external or experimental apps in a central institutional IdP (such as Entra ID, Okta, or Shibboleth)—making SSO unavailable even when a tool technically supports it.
 - **Third-party systems you don't own:** External SaaS platforms, vendor sandboxes, and educational lab tools often lack SAML/OIDC support altogether or gate it behind enterprise-tier plans.
 - **Legacy applications:** Older internal or departmental systems were built around classic email-and-password, OTP, and forgot-password flows and cannot be retrofitted with modern federation without a costly rewrite.
-- **Email-layer compatibility with zero downstream changes:** Because **AWS SES Alias Inbox** operates at the universal email layer, it protects real PII across *any* external or legacy system—without needing central IdP integration, vendor contracts, or application code changes. When a system *does* have its own identity pool (such as Amazon Cognito), feeding it a per-system alias keeps that downstream directory completely PII-free.
+- **Email-layer compatibility with zero downstream changes:** Because **AWS Zero-PII Alias Inbox** operates at the universal email layer, it protects real PII across *any* external or legacy system—without needing central IdP integration, vendor contracts, or application code changes. When a system *does* have its own identity pool (such as Amazon Cognito), feeding it a per-system alias keeps that downstream directory completely PII-free.
 
 ### How the closed loop works end to end
 
@@ -55,9 +55,9 @@ A natural question is: *why not federate every application through a single SAML
 
 ## Architecture overview
 
-A core design principle of AWS SES Alias Inbox is **strict separation of entry paths, IAM permissions, and blast radii**. Public web traffic, IAM-authenticated staff operations, inbound verification mail, and the opt-in Zero-PII AI Email Concierge operate across **four isolated serverless planes** deployed with AWS CDK in `us-east-1` (where CloudFront ACM certificates, Amazon SES inbound receiving, and Amazon Bedrock cross-region inference profiles operate together):
+A core design principle of AWS Zero-PII Alias Inbox is **strict separation of entry paths, IAM permissions, and blast radii**. Public web traffic, IAM-authenticated staff operations, inbound verification mail, and the opt-in Zero-PII AI Email Concierge operate across **four isolated serverless planes** deployed with AWS CDK in `us-east-1` (where CloudFront ACM certificates, Amazon SES inbound receiving, and Amazon Bedrock cross-region inference profiles operate together):
 
-![AWS SES Alias Inbox Serverless Architecture with Zero-PII AI Email Concierge](images/aws-architecture-diagram.jpg)
+![AWS Zero-PII Alias Inbox Serverless Architecture with Zero-PII AI Email Concierge](images/aws-architecture-diagram.jpg)
 
 ### 1. Public web & authentication plane
 - **Amazon Route 53 & AWS Certificate Manager (ACM):** Terminates TLS 1.2+ on a dedicated web subdomain (`https://mailbox.example.edu`) without modifying the parent domain's existing web or mail records.
@@ -154,7 +154,7 @@ Users never create or memorize separate throwaway emails. Instead, administrator
 
 Rotating an email address on real external systems requires care: signing in to change an email often sends a 2FA code to the **old** address, while confirming the change sends a verification code to the **new** address—and users migrate on different days.
 
-AWS SES Alias Inbox implements **two-phase admin rotation** per `(user, system)`:
+AWS Zero-PII Alias Inbox implements **two-phase admin rotation** per `(user, system)`:
 
 1. **Graceful rotation (`--rotate --grace-days 7`, default):**
    - Atomically mints `new-alias` while keeping `old-alias` active with an `expiresAt` deadline.
@@ -244,9 +244,11 @@ You can deploy **only the Email Concierge**, **only the Web UI**, or **both** us
 
 ### Local validation & deployment commands
 
-Validate TypeScript types, all 47 unit/concierge/security/multi-system/deployment-mode/DR/CDK tests, CDK synthesis, and the full headless Chrome E2E suite (virtual WebAuthn authenticator + in-memory AWS mocks) locally without touching AWS:
+Clone the repository from [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox) and validate TypeScript types, all 47 unit/concierge/security/multi-system/deployment-mode/DR/CDK tests, CDK synthesis, and the full headless Chrome E2E suite (virtual WebAuthn authenticator + in-memory AWS mocks) locally without touching AWS:
 
 ```sh
+git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git
+cd aws-zero-pii-alias-inbox
 npm ci
 npm run typecheck
 npm test
@@ -325,6 +327,7 @@ Because the AWS Free Tier expires after 12 months or is shared across AWS Organi
 
 ## References
 
+- **Source Code Repository:** [wongcyrus/aws-zero-pii-alias-inbox on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
 - **AWS Messaging & Targeting Blog (inspiration for the SES + Strands Agents conversational email workflow):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)
 - **Strands Agents SDK:** [Strands Agents Documentation](https://strandsagents.com/)
 - **Amazon Bedrock Converse API & Cross-Region Inference:** [Amazon Bedrock User Guide](https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html)
@@ -333,4 +336,4 @@ Because the AWS Free Tier expires after 12 months or is shared across AWS Organi
 
 ## Conclusion
 
-By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, flexible deployment modes (`concierge-only` from `$1.80/month` fixed baseline with zero Free Tier, `web-only`, or `both`), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **Amazon Nova 2 Lite**, **AWS SES Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.
+By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, flexible deployment modes (`concierge-only` from `$1.80/month` fixed baseline with zero Free Tier, `web-only`, or `both`), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **Amazon Nova 2 Lite**, **AWS Zero-PII Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.

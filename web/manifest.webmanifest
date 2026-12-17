@@ -1,5 +1,5 @@
 {
-  "name": "AWS SES Alias Inbox",
+  "name": "AWS Zero-PII Alias Inbox",
   "short_name": "Alias Inbox",
   "id": "/",
   "start_url": "/",

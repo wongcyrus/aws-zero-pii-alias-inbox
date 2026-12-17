@@ -54,8 +54,8 @@ export async function requestOtp(input: unknown) {
     throw error;
   }
   try {
-    await sendSchoolMail(email, "AWS SES Alias Inbox sign-in code",
-      `Your AWS SES Alias Inbox sign-in code is: ${code}\n\nIt expires in five minutes. Enter it in the tab where you requested it. Do not share this code with anyone.`);
+    await sendSchoolMail(email, "AWS Zero-PII Alias Inbox sign-in code",
+      `Your AWS Zero-PII Alias Inbox sign-in code is: ${code}\n\nIt expires in five minutes. Enter it in the tab where you requested it. Do not share this code with anyone.`);
   } catch {
     console.warn("Email sign-in code delivery failed");
   }

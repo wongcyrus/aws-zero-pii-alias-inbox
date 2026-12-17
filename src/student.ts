@@ -144,7 +144,7 @@ async function startRegistration(input: Record<string, unknown>, event: APIGatew
     }
   }
   const options = await generateRegistrationOptions({
-    rpName: "AWS SES Alias Inbox", rpID, userName: account.alias,
+    rpName: "AWS Zero-PII Alias Inbox", rpID, userName: account.alias,
     userID: new Uint8Array(Buffer.from(account.id, "base64url")),
     attestationType: "none",
     authenticatorSelection: { residentKey: "required", userVerification: "required" },
@@ -424,7 +424,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
   try {
     const edgeOriginProof = await expectedEdgeOrigin();
     if (edgeOriginProof !== undefined && !validEdgeOrigin(edgeOriginProof, event.headers[edgeOriginHeader])) {
-      return json({ error: "Use the AWS SES Alias Inbox website" }, 403);
+      return json({ error: "Use the AWS Zero-PII Alias Inbox website" }, 403);
     }
     const method = event.requestContext.http.method;
     if (method === "GET" && event.rawPath === "/api/inbox") return json(await inbox(event));

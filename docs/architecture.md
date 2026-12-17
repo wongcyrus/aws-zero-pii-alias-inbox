@@ -1,4 +1,4 @@
-# AWS SES Alias Inbox architecture and flows
+# AWS Zero-PII Alias Inbox architecture and flows
 
 - [AWS architecture](#aws-architecture)
 - [Alias provisioning and account states](#alias-provisioning-and-account-states)
