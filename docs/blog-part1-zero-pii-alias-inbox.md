@@ -2,7 +2,7 @@
 
 ![Part 1: Closed-Loop Zero-PII Alias Inbox on Amazon SES Cover](images/blog-cover-part1-1200x630.jpg)
 
-*Series: **AWS Zero-PII Alias Inbox** — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Zero-PII AI Email Concierge with Strands Agents & Amazon Ergo 1.0 →](blog-part2-ai-email-concierge.md)*
+*Series: **AWS Zero-PII Alias Inbox** — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Hands-On with Amazon Ergo 1.0 — Zero-PII AI Email Concierge →](blog-part2-ai-email-concierge.md)*
 
 *Tags: `Amazon SES`, `AWS Serverless`, `Security`, `Identity & Compliance`, `AWS CDK`*
 
@@ -110,7 +110,7 @@ Because KMS HMAC keys are non-exportable, supplying exported CSV mappings lets `
 
 ## Quick deployment & Zero-Free-Tier cost overview
 
-Clone and test locally (47 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
+Clone and test locally (52 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
 
 ```sh
 git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git
@@ -140,4 +140,4 @@ Assuming **ZERO AWS Free Tier** (standard `us-east-1` list prices including Clou
 
 ## Next: Part 2 — Zero-login AI Email Concierge
 
-What if students never have to open a browser or sign into the portal at all? In **[Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0](blog-part2-ai-email-concierge.md)**, we adapt the official AWS SES + Strands Agents conversational-email pattern for zero-PII authentication—supporting both **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) and **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`), covering spoofing prevention under `DMARC p=none`, prompt-injection defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.
+What if students never have to open a browser or sign into the portal at all? In **[Part 2: Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](blog-part2-ai-email-concierge.md)**, we put AWS's newly launched **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, 1.1T MoE on AWS Trainium3 with Zero Data Retention) into production alongside **Amazon Nova 2 Lite** and automatic **`nova2-ergo-fallback`** capability escalation—covering spoofing prevention under `DMARC p=none`, prompt-injection defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.

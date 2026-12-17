@@ -1,35 +1,47 @@
-# Part 2: Adding a Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0
+# Part 2: Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents
 
 ![Part 2: Zero-PII AI Email Concierge with Amazon Ergo 1.0 Cover](images/blog-cover-part2-1200x630.jpg)
 
-*Series: **AWS Zero-PII Alias Inbox** — **Part 2 of 2** (AI Email Concierge, Security Guardrails & Cost Optimization) · [← Read Part 1: Closed-Loop Architecture, Rotation & Web Portal](blog-part1-zero-pii-alias-inbox.md)*
+*Series: **AWS Zero-PII Alias Inbox** — **Part 2 of 2** (Amazon Ergo 1.0, Strands Agents, Security Guardrails & Cost Optimization) · [← Read Part 1: Closed-Loop Architecture, Rotation & Web Portal](blog-part1-zero-pii-alias-inbox.md)*
 
-*Tags: `Amazon SES`, `Amazon Bedrock`, `Amazon Ergo`, `Amazon Nova 2`, `Strands Agents`, `AWS Serverless`, `Security`*
+*Tags: `Amazon Ergo`, `Amazon Bedrock`, `Amazon SES`, `Strands Agents`, `Trainium3`, `Amazon Nova 2`, `AWS Serverless`, `Security`*
 
 In [Part 1](blog-part1-zero-pii-alias-inbox.md), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with 15-minute retention and lockout-free rotation.
 
-Then a natural UX question came up: **what if students never have to open a browser or sign into a web portal at all?** What if they could simply email a smart assistant from their existing school inbox—*"What is my login email?"* or *"What's my latest verification code?"*—while preserving our strictest rule: **never store the student's real email address**?
+Then two exciting things came together:
+1. A real UX question: **what if students never have to open a browser or sign into a web portal at all?** What if they could simply email a smart assistant from their existing school inbox—*"What is my login email?"* or *"What's my latest verification code?"*—while preserving our strictest rule: **never store the student's real email address**?
+2. AWS just launched **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)**—a brand-new **1.1-trillion-parameter open-weight frontier MoE model** (55B active parameters) powered by **AWS Trainium3** on Amazon Bedrock with **Zero Data Retention**, **Zero Operator Access**, and **400+ output tokens/second**.
 
-Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we built an opt-in **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`) and **Amazon Bedrock**, supporting **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (`us.amazon.ergo-1.0`, default), **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`), or automatic **`nova2-ergo-fallback`** escalation via a one-line `conciergeModelMode` setting.
+Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we put **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) into production inside our **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`)—while also supporting **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) and an intelligent **`nova2-ergo-fallback`** capability-escalation mode via a single `conciergeModelMode` setting.
 
-Here is a real threaded reply from the live concierge in Outlook (with private domain and live aliases redacted):
+Here is a real threaded reply from the live **Amazon Ergo 1.0** concierge in Outlook (with private domain and live aliases redacted):
 
 ![Live threaded reply from the Zero-PII AI Email Concierge in Outlook](images/ui-email-concierge-reply.png)
 
 ---
 
-## Why Amazon Ergo 1.0 (with Amazon Nova 2 Lite also supported)
+## Putting Amazon Ergo 1.0 to the Test (Why Everyone Is Talking About It)
 
-**[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** is Amazon's open-weight frontier MoE model (1.1T total parameters, 55B active) running on **AWS Trainium3** at **400+ output tokens/second** on Amazon Bedrock. It fits a Zero-PII email concierge remarkably well:
+**[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** is AWS's newly launched open-weight frontier Mixture-of-Experts model built by Amazon's Frontier Model Research team specifically for **multi-step agentic workflows, tool calling, and software engineering**—and it happens to be an extraordinary fit for a privacy-first serverless email agent:
 
-- **Native Zero Data Retention (ZDR) & Zero Operator Access (ZOA):** On Amazon Bedrock, prompts and outputs are never logged or used for training, aligning end-to-end with our Zero-PII architecture.
-- **Broad regional & account availability (including HK AWS accounts):** As an Amazon first-party model (like Amazon Nova), `us.amazon.ergo-1.0` and `global.amazon.ergo-1.0` work directly in `us-east-1` without third-party Marketplace geo-restrictions.
-- **Lean tool-calling efficiency & clean plain text:** In live multi-turn Strands tool tests calling `list_my_aliases` + `get_recent_messages`, `us.amazon.ergo-1.0` completed in `~4.1s` using **1,773 total tokens** (37% fewer tokens than Nova 2 Lite's 2,837 tokens on the same prompt) and followed plain-text formatting strictly without stray markdown.
+- **Frontier scale at lightning speed on AWS Trainium3:** With **1.1T total parameters (55B active)** running on **AWS Trainium3**, Amazon Ergo 1.0 streams at **400+ output tokens/second** on Amazon Bedrock—and scales up to **2,200 output tokens/second** in preview Turbo mode on **Trainium3SR** (SRAM-accelerated decode).
+- **Native Zero Data Retention (ZDR) & Zero Operator Access (ZOA):** On Amazon Bedrock (backed by the AWS Nitro System), prompts and replies are never persisted or used for training—matching our Zero-PII threat model end-to-end.
+- **Open-weights freedom:** Unlike closed proprietary models, Amazon Ergo weights are also published on [Hugging Face](https://huggingface.co/amazon-fmr/ergo) for self-hosting (vLLM / SGLang) or fine-tuning on **Amazon SageMaker AI** whenever teams need dedicated deployments.
+- **Works immediately on HK & global AWS accounts:** As an Amazon first-party model on Bedrock, `us.amazon.ergo-1.0` and `global.amazon.ergo-1.0` invoke directly in `us-east-1` with **zero third-party Marketplace geo-restrictions**—we verified it live on a Hong Kong AWS account on day one.
+- **Real production numbers (Amazon Ergo 1.0 vs. Amazon Nova 2 Lite):** Testing the exact same multi-turn Strands tool-use email prompt (`list_my_aliases` → `get_recent_messages` → plain-text reply) live on Amazon Bedrock:
+
+| Metric (Live Strands Tool-Use Exchange) | Amazon Ergo 1.0 (`us.amazon.ergo-1.0`) | Amazon Nova 2 Lite (`us.amazon.nova-2-lite-v1:0`) |
+| :--- | :--- | :--- |
+| **Bedrock pricing (`us-east-1`)** | `$1.00 / 1M` input (`$0.03` cached), `$3.00 / 1M` output | `$0.33 / 1M` input, `$2.75 / 1M` output |
+| **Measured tokens per exchange** | **1,773 tokens** (37% fewer tokens!) | 2,837 tokens |
+| **End-to-end tool-loop latency** | **~4.1s** | ~4.5s |
+| **Plain-text rule adherence** | Crisp plain text, zero stray markdown | Good, occasionally verbose |
+| **SDK integration gotcha handled** | Rejects `temperature` param (auto-omitted by `supportsTemperature()`); internal `reasoningContent` counted in `maxTokens` (we default `maxOutputTokens: 1024`) | Accepts `temperature: 0.2` |
+
 - **3 configurable model modes (`conciergeModelMode` / `-c modelMode=...`):**
-  - **`ergo`** *(default)* — uses **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) directly.
-  - **`nova2`** — uses **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) for lowest input token cost.
+  - **`ergo`** *(default)* — runs **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) directly for frontier tool reasoning and clean plain-text replies.
+  - **`nova2`** — runs **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) for lowest input token cost.
   - **`nova2-ergo-fallback`** — tries **Amazon Nova 2 Lite** first for simple, low-cost lookups and automatically hands off to **Amazon Ergo 1.0** whenever Nova 2 Lite **cannot answer the request** (calls the built-in `escalate_to_advanced_model` tool on complex/ambiguous questions, returns an empty or inability/refusal reply detected by `modelCannotAnswer()`, hits `maxTokens`/`limitTurns`/`contentFiltered`, or fails tool validation) **or** encounters a runtime error/throttling—before falling back to the `$0` deterministic summary if both models fail or the daily token budget is reached, with IAM scoped strictly to those two models.
-  - Because Amazon Ergo 1.0 rejects the `temperature` field, our `BedrockModel` wrapper detects Ergo IDs automatically (`supportsTemperature(modelId)`) so all three modes work out of the box.
 
 ---
 
@@ -130,6 +142,6 @@ Choose between all **3 concierge model modes** via `conciergeModelMode` in `mail
 
 - **Source Code (Open Source):** [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
 - **Part 1 of this series:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](blog-part1-zero-pii-alias-inbox.md)
-- **Amazon Ergo 1.0 on AWS:** [aws.amazon.com/products/ergo](https://aws.amazon.com/products/ergo/)
+- **Amazon Ergo 1.0 on AWS:** [aws.amazon.com/products/ergo](https://aws.amazon.com/products/ergo/) · [Open Weights on Hugging Face](https://huggingface.co/amazon-fmr/ergo)
 - **Inspiration (AWS Messaging & Targeting Blog):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)
 - **Strands Agents TypeScript SDK:** [strandsagents.com](https://strandsagents.com/)

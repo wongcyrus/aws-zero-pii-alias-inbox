@@ -1,8 +1,8 @@
-# Building a Closed-Loop Anonymous Email Authentication System and Zero-PII AI Email Concierge on Amazon SES, Amazon Bedrock, and Strands Agents
+# Building a Closed-Loop Anonymous Email Authentication System and Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0
 
 ![Zero-PII Email Auth & AI Concierge on AWS Cover](images/blog-cover-1200x630.jpg)
 
-*Categories: Amazon SES, Amazon Bedrock, Strands Agents, AWS Serverless, Security, Identity & Compliance, AWS CDK*
+*Categories: Amazon Ergo, Amazon Bedrock, Amazon SES, Strands Agents, AWS Serverless, Security, Identity & Compliance, AWS CDK*
 
 Almost every modern application—identity providers like Amazon Cognito, cloud labs, learning portals, and third-party SaaS tools—still relies on an email address for **login, OTP, and forgot-password** flows. Yet today, a user's real email address is sensitive **Personally Identifiable Information (PII)**. Handing out real email addresses directly to every downstream system has become a serious privacy and compliance liability: every third-party app becomes another PII store, a breach in one system exposes real identities, and reusing the same email makes cross-system tracking trivial.
 
@@ -264,7 +264,7 @@ Example `mailbox.config.json` snippet for `concierge-only` or `both`:
   "deploymentMode": "both",
   "emailConcierge": true,
   "conciergeLocalPart": "helper",
-  "conciergeModelId": "us.amazon.ergo-1.0",
+  "conciergeModelMode": "ergo",
   "conciergeLimits": {
     "cooldownSeconds": 30,
     "maxRequestsPerHour": 15,
@@ -305,7 +305,7 @@ npm run export-allowlist -- students.csv 'ALLOWLIST_EXPORT_ENDPOINT' github-map.
 
 ## Monthly cost estimate (Zero AWS Free Tier assumed)
 
-Because the AWS Free Tier expires after 12 months or is shared across AWS Organizations accounts, **every number below assumes zero Free Tier** using standard `us-east-1` pay-as-you-go list prices (including CloudWatch Alarms and Logs). Pilot workload: `100,000` web requests/month (when Web UI is enabled), `1,000` inbound + `1,000` outbound verification emails/month, and `500` AI Email Concierge conversations/month on **Amazon Nova 2 Lite** (`1.25M` input tokens at `$0.33/1M` + `0.15M` output tokens at `$2.75/1M` = `$0.82/month`):
+Because the AWS Free Tier expires after 12 months or is shared across AWS Organizations accounts, **every number below assumes zero Free Tier** using standard `us-east-1` pay-as-you-go list prices (including CloudWatch Alarms and Logs). Pilot workload: `100,000` web requests/month (when Web UI is enabled), `1,000` inbound + `1,000` outbound verification emails/month, and `500` AI Email Concierge conversations/month on **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`: `1,773` measured tokens/exchange → `$1.21/month`; or `$0.82/month` on **Amazon Nova 2 Lite**):
 
 | AWS service (Zero Free Tier) | `concierge-only` | `web-only` | `both` |
 | :--- | ---: | ---: | ---: |
@@ -330,10 +330,11 @@ Because the AWS Free Tier expires after 12 months or is shared across AWS Organi
 - **Source Code Repository:** [wongcyrus/aws-zero-pii-alias-inbox on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
 - **AWS Messaging & Targeting Blog (inspiration for the SES + Strands Agents conversational email workflow):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)
 - **Strands Agents SDK:** [Strands Agents Documentation](https://strandsagents.com/)
+- **Amazon Ergo 1.0 on AWS:** [aws.amazon.com/products/ergo](https://aws.amazon.com/products/ergo/) · [Open Weights on Hugging Face](https://huggingface.co/amazon-fmr/ergo)
 - **Amazon Bedrock Converse API & Cross-Region Inference:** [Amazon Bedrock User Guide](https://docs.aws.amazon.com/bedrock/latest/userguide/what-is-bedrock.html)
 
 ---
 
 ## Conclusion
 
-By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, flexible deployment modes (`concierge-only` from `$1.80/month` fixed baseline with zero Free Tier, `web-only`, or `both`), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **Amazon Nova 2 Lite**, **AWS Zero-PII Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.
+By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, flexible deployment modes (`concierge-only` from `$1.80/month` fixed baseline with zero Free Tier, `web-only`, or `both`), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (with optional **Amazon Nova 2 Lite** and automatic **`nova2-ergo-fallback`** capability escalation), **AWS Zero-PII Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.
