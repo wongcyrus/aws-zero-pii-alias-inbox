@@ -72,7 +72,7 @@ Public web traffic, IAM-authenticated staff operations, inbound verification mai
    - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in memory via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
 3. **Closed-Loop Alias Inbound & 15-Minute Expiry Plane:**
    - **Amazon SES** enforces TLS + spam/virus scanning and runs `MailAdmission` synchronously (`RequestResponse`) **before** staging bytes in S3—rejecting duplicate-`From` smuggling, DMARC/spam/virus failures, inactive aliases, or mismatched senders.
-   - `MailProcessor` converts staged mail (≤256 KB) to safe plain text using `mailparser` and `html-to-text`, deletes the S3 object immediately, stores the message in `ShortLivedMessages` for 15 minutes, and optionally enqueues `{ id, expiresAt }` to **Amazon SQS** for payload-free **Web Push** alerts (never leaking codes or senders to push relays).
+   - `MailProcessor` converts staged mail (≤256 KB) to safe plain text using `mailparser` and `html-to-text`, deletes the S3 object immediately, stores the message in `ShortLivedMessages` for 15 minutes, publishes a payload-free `{"type":"new-mail"}` signal over **AWS AppSync Events** (`IAM`-only publish on `channelNamespace/inbox`; browser subscribers authenticated via a read-only `RealtimeAuthorizer` Lambda + `onSubscribe` enforcing exact `/inbox/<accountId>` channel isolation, eliminating 5-second HTTP polling at `$0.00/mo` fixed idle cost), and optionally enqueues `{ id, expiresAt }` to **Amazon SQS** for payload-free **Web Push** alerts.
    - **Amazon EventBridge** runs `Cleanup` every 5 minutes to purge expired messages and orphaned S3 objects.
 4. **Zero-PII AI Email Concierge Plane (`concierge-only` / `both`):**
    - Covered in depth in **[Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)**—lets users email `helper@inbox.example.edu` directly from their school inbox without logging in.
@@ -121,7 +121,7 @@ Because KMS HMAC keys are non-exportable, supplying exported CSV mappings lets `
 
 ## Quick deployment & Zero-Free-Tier cost overview
 
-Clone and test locally (57 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
+Clone and test locally (59 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
 
 ```bash
 git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git

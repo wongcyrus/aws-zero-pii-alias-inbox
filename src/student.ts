@@ -24,6 +24,10 @@ const ceremonySeconds = 5 * 60;
 const emailCheckLimit = 10;
 const webPush = Boolean(process.env.PUSH_TABLE);
 const conciergeAddress = process.env.CONCIERGE_ADDRESS?.trim() || undefined;
+const realtimeHttpDns = process.env.REALTIME_HTTP_DNS?.trim() || undefined;
+const realtimeWsDns = process.env.REALTIME_WS_DNS?.trim() || undefined;
+const realtimeTokenSeconds = 15 * 60;
+const realtimeMintLimitPer5Min = 12;
 
 type Purpose = "enroll" | "email-recovery" | "code-recovery" | "add";
 type Verification = { id: string; epoch: number; purpose: "enroll" | "email-recovery"; expiresAt: number; teacherInvitation?: true };
@@ -421,6 +425,41 @@ async function managePush(path: string, input: Record<string, unknown>, event: A
   return { publicKey, enabled: Boolean(enabled) };
 }
 
+async function issueRealtimeToken(event: APIGatewayProxyEventV2) {
+  if (!realtimeHttpDns || !realtimeWsDns) throw new RequestError(404, "Realtime updates are not enabled");
+  const { account } = await session(event);
+  const time = now();
+  const window5m = Math.floor(time / 300);
+  const token = opaque();
+  const expiresAt = time + realtimeTokenSeconds;
+  try {
+    await transact([
+      { ConditionCheck: {
+        TableName: state, Key: { pk: `ACCOUNT#${account.id}` },
+        ConditionExpression: "#status = :active AND epoch = :epoch",
+        ExpressionAttributeNames: { "#status": "status" },
+        ExpressionAttributeValues: { ":active": "active", ":epoch": account.epoch },
+      } },
+      { Update: {
+        TableName: ephemeral,
+        Key: { pk: `RATE#RT#${account.id}#${window5m}` },
+        UpdateExpression: "SET expiresAt = :expires ADD sends :one",
+        ConditionExpression: "attribute_not_exists(sends) OR sends < :limit",
+        ExpressionAttributeValues: { ":expires": (window5m + 2) * 300, ":one": 1, ":limit": realtimeMintLimitPer5Min },
+      } },
+      { Put: {
+        TableName: ephemeral,
+        Item: { pk: `RT#${digest(token)}`, id: account.id, epoch: account.epoch, expiresAt },
+        ConditionExpression: "attribute_not_exists(pk)",
+      } },
+    ]);
+  } catch (error) {
+    if (conflict(error)) throw new RequestError(429, "Too many realtime connection requests; try again shortly");
+    throw error;
+  }
+  return { channel: `/inbox/${account.id}`, token, expiresAt };
+}
+
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
   try {
     const edgeOriginProof = await expectedEdgeOrigin();
@@ -436,6 +475,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         captchaProtection: captchaProtected,
         ...(webPush ? { webPush } : {}),
         ...(conciergeAddress ? { conciergeAddress } : {}),
+        ...(realtimeHttpDns && realtimeWsDns ? { realtime: { httpDns: realtimeHttpDns, realtimeDns: realtimeWsDns } } : {}),
       });
     }
     if (method !== "POST" || event.headers.origin !== origin || event.isBase64Encoded ||
@@ -458,6 +498,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       case "/api/push/status":
       case "/api/push/save":
       case "/api/push/delete": return json(await managePush(event.rawPath, input, event));
+      case "/api/realtime/token": return json(await issueRealtimeToken(event));
       case "/api/logout": {
         const pk = sessionKey(event);
         if (pk) await transact([{ Delete: { TableName: ephemeral, Key: { pk } } }]);

@@ -367,3 +367,45 @@ test("SES Configuration Set routes bounces and complaints to Zero-PII FeedbackPr
   assert.ok(adminFn?.Properties.Environment.Variables.SES_CONFIGURATION_SET);
   assert.ok(conciergeFn?.Properties.Environment.Variables.SES_CONFIGURATION_SET);
 });
+
+test("AppSync Events provisions IAM-only publish, Lambda-authorized per-account subscribe, and omits API in concierge-only", () => {
+  const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const webTemplate = Template.fromStack(new MailboxStack(new App(), "RealtimeWebStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true }),
+  }));
+
+  webTemplate.resourceCountIs("AWS::AppSync::Api", 1);
+  webTemplate.resourceCountIs("AWS::AppSync::ChannelNamespace", 1);
+  webTemplate.hasResourceProperties("AWS::AppSync::ChannelNamespace", {
+    Name: "inbox",
+    PublishAuthModes: [{ AuthType: "AWS_IAM" }],
+    SubscribeAuthModes: [{ AuthType: "AWS_LAMBDA" }],
+  });
+  webTemplate.hasOutput("RealtimeEndpoint", {});
+
+  // RealtimeAuthorizer must be strictly read-only on RT#* and ACCOUNT#*
+  const authPolicy = Object.entries(webTemplate.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("RealtimeAuthorizerServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(authPolicy);
+  const authStmts = authPolicy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>;
+  const authActions = authStmts.flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]));
+  assert.deepEqual(authActions, ["dynamodb:GetItem", "dynamodb:GetItem"]);
+
+  // MailProcessor gets appsync:EventPublish scoped to channelNamespace/inbox
+  const mailPolicy = Object.entries(webTemplate.findResources("AWS::IAM::Policy"))
+    .find(([id]) => id.startsWith("MailProcessorServiceRoleDefaultPolicy"))?.[1];
+  assert.ok(mailPolicy);
+  const mailStmts = mailPolicy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>;
+  const publishStmt = mailStmts.find((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes("appsync:EventPublish"));
+  assert.ok(publishStmt);
+
+  // concierge-only omits AppSync Events completely
+  const { webDomain: _omitted, ...noWeb } = raw;
+  const conciergeOnly = Template.fromStack(new MailboxStack(new App(), "RealtimeConciergeOnlyStack", {
+    env: { account: "111111111111", region: "us-east-1" },
+    config: parseConfig({ ...noWeb, deploymentMode: "concierge-only", emailConcierge: true }),
+  }));
+  conciergeOnly.resourceCountIs("AWS::AppSync::Api", 0);
+  conciergeOnly.resourceCountIs("AWS::AppSync::ChannelNamespace", 0);
+});

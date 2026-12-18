@@ -41,6 +41,10 @@ flowchart LR
     DNS -.-> Receiving
     Receiving --> Pipeline["MailAdmission & MailProcessor Lambdas<br/>Private S3 mail staging"]
     Pipeline --> Messages["DynamoDB<br/>Short-lived messages (15m)"]
+    Pipeline -->|"IAM EventPublish: payload-free new-mail"| AppSync["AWS AppSync Events<br/>inbox namespace (onSubscribe isolation)"]
+    AppSync -->|"WSS new-mail signal (zero PII)"| Browser
+    AppSync --> RTAuth["RealtimeAuthorizer Lambda<br/>Read-only RT#* + ACCOUNT#* check"]
+    RTAuth --> State
     Student -->|"Read account inbox"| Messages
     School -->|"Optional: email helper@..."| ConciergeRule["SES concierge receipt rule"]
     ConciergeRule --> ConciergeGate["ConciergeAdmission Lambda<br/>SPF + aligned envelope + loop guard"]

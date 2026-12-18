@@ -114,7 +114,9 @@ Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"
   - Per-user & global request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) — sends a helpful `$0` non-LLM rate-limit reminder (capped at 1 per 10 minutes per user) with the web portal link; unknown/disabled senders are silently dropped.
   - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 1024`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
 
-### Optional browser notifications
+### Optional browser notifications & real-time inbox push (AWS AppSync Events)
+
+In `web-only` and `both` modes, live inbox updates use **AWS AppSync Events** (`realtimeEvents: true` by default, `$0.00/mo` fixed idle cost, `$0.08 / 1M` connection-minutes) instead of 5-second HTTP polling. `POST /api/realtime/token` mints a short-lived (15-min), per-account rate-limited subscribe-only token (keeping the `__Host-mailbox` cookie out of WebSocket headers), `RealtimeAuthorizer` verifies active account + matching `epoch` (60s cache TTL, read-only on `RT#*` and `ACCOUNT#*`), the `inbox` namespace `onSubscribe` handler locks every browser strictly to `/inbox/<accountId>` (blocking cross-student and wildcard subscriptions), and `MailProcessor` alone holds IAM `appsync:EventPublish` to send a payload-free `{"type":"new-mail"}` signal (zero PII or OTPs over WebSocket).
 
 Set `"webPush": true` in your private config and redeploy to enable opt-in Web Push. In a supported browser, sign in, select **Manage** next to **Notifications**, and choose **Enable notifications on this device**. On iPhone and iPad, add the inbox to the Home Screen first and open it from there. Use notifications only on personal devices: signing out does not stop them. To turn them off, use the same section on that device or block notifications in browser settings.
 

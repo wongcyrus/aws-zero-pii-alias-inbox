@@ -1,6 +1,7 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 import { pushSettings } from "./push.js";
+import { createRealtimeClient, type RealtimeConfig, type RealtimeTokenResponse } from "./realtime.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 type Tone = "info" | "success" | "error";
@@ -165,6 +166,10 @@ async function request<T>(path: string, data?: object): Promise<T> {
 }
 
 const updatePush = pushSettings(request);
+const realtime = createRealtimeClient({
+  fetchToken: () => request<RealtimeTokenResponse>("realtime/token", {}),
+  onNewMail: () => { if (signedIn) void refresh(); },
+});
 
 function triggerButton(event: Event): HTMLButtonElement | null {
   if (event instanceof SubmitEvent && event.submitter instanceof HTMLButtonElement) return event.submitter;
@@ -220,6 +225,8 @@ function view(alias?: string, recoveryCode?: string) {
   activeAlias = alias;
   updatePush(webPush ? alias : undefined);
   signedIn = Boolean(alias);
+  if (signedIn) realtime.start();
+  else realtime.stop();
   show("sign-out", signedIn);
   show("signed-out", !signedIn && !verificationToken);
   show("verification", Boolean(verificationToken));
@@ -813,9 +820,11 @@ void request<{
   captchaProtection: boolean;
   webPush?: boolean;
   conciergeAddress?: string;
+  realtime?: RealtimeConfig;
 }>("config").then(({
-  emailRecovery, schoolEmailOtp, captchaProtection, webPush: notifications, conciergeAddress,
+  emailRecovery, schoolEmailOtp, captchaProtection, webPush: notifications, conciergeAddress, realtime: realtimeConfig,
 }) => {
+  realtime.configure(realtimeConfig);
   show("school-recovery", emailRecovery);
   show("school-otp", schoolEmailOtp);
   show("email-signin-divider", schoolEmailOtp);
@@ -839,12 +848,12 @@ void request<{
   updatePush(webPush ? activeAlias : undefined);
 }).catch(() => {});
 
-setInterval(() => { if (signedIn && !document.hidden) void refresh(); }, 5000);
 setInterval(() => {
   updateOtpButtons();
   if (signedIn) updateExpiryLabels();
 }, 1000);
 document.addEventListener("visibilitychange", () => {
+  realtime.onVisibilityChange();
   if (document.hidden) return;
   if (signedIn) void refresh();
   else void checkEmailCaptcha();

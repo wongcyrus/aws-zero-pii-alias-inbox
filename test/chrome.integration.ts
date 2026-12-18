@@ -316,6 +316,7 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   await chrome.wait("notification opt-out", "document.querySelector('#push-status').textContent.includes('are off')");
   await notify(pushJob);
   assert.equal(pushes, 1);
+  await chrome.click("#refresh-inbox");
   await chrome.wait("both plain-text and HTML-only verification emails appear in the inbox",
     "document.querySelectorAll('#messages article').length === 2 && document.querySelector('#messages code')?.textContent === '725193' && " +
     "document.querySelector('#messages a')?.href === 'https://service.example.org/sign-in/example'");
@@ -333,6 +334,7 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
     "mail.querySelector('a').href === 'https://service.example.org/sign-in/example')"));
   const timestamp = Date.now();
   const clock = mock.method(Date, "now", () => timestamp + 901000);
+  await chrome.click("#refresh-inbox");
   await chrome.wait("expired message disappears on inbox refresh", `${visible("#empty")} && !document.querySelector('#messages article')`);
   clock.mock.restore();
   t.diagnostic("SES-event admission, extraction of code and link, raw deletion and 15-minute inbox expiry passed");
@@ -341,6 +343,7 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   const rotated = await operate("rotate", { system: "default", graceDays: 7 });
   assert.equal(rotated.status, "rotated");
   assert.ok(rotated.expiresAt);
+  await chrome.click("#refresh-inbox");
   await chrome.wait("rotation banner displays both new and previous aliases",
     `${visible("#alias-list .system-row-rotating")} && document.querySelector('#alias-list').textContent.includes(${JSON.stringify(alias)})`);
   const rotatedAlias = await chrome.evaluate<string>("document.querySelector('#alias-list .alias-inline .alias-value').textContent");
@@ -352,6 +355,7 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
 
   // Admin ends grace window early via cutover -> old alias rejected, new alias active
   assert.equal((await operate("cutover", { system: "default" })).status, "cutover");
+  await chrome.click("#refresh-inbox");
   await chrome.wait("cutover hides the retiring alias and restores single-alias view",
     `${visible("#alias-single")} && document.querySelector('#alias').textContent === ${JSON.stringify(rotatedAlias)}`);
   assert.deepEqual(await admit(event), { disposition: "STOP_RULE" });
@@ -372,6 +376,7 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   assert.equal(await chrome.evaluate("document.querySelector('#alias').textContent"), rotatedAlias);
   assert.notEqual(await chrome.evaluate("document.querySelector('#recovery-value').textContent"), recovery);
   assert.equal((await operate("revoke")).status, "revoked");
+  await chrome.click("#refresh-inbox");
   await chrome.wait("revocation invalidates the signed-in browser", visible("#signed-out"));
   assert.deepEqual(await admit(newAliasEvent), { disposition: "STOP_RULE" });
   t.diagnostic("Printed recovery and revocation of the active browser session and inbound mail passed");

@@ -1,8 +1,8 @@
 import {
   ArnFormat, CfnOutput, Duration, Fn, RemovalPolicy, Stack,
   aws_apigatewayv2 as api, aws_apigatewayv2_authorizers as auth,
-  aws_apigatewayv2_integrations as integrations, aws_bedrock as bedrock,
-  aws_certificatemanager as acm,
+  aws_apigatewayv2_integrations as integrations, aws_appsync as appsync,
+  aws_bedrock as bedrock, aws_certificatemanager as acm,
   aws_cloudfront as edge, aws_cloudfront_origins as origins, aws_cloudwatch as watch,
   aws_dynamodb as dynamodb, aws_events as events, aws_events_targets as targets,
   aws_iam as iam, aws_kms as kms, aws_lambda as lambda, aws_logs as logs,
@@ -58,6 +58,7 @@ export type MailboxConfig = {
   captchaProtection: boolean;
   manageSenderDmarc: boolean;
   webPush: boolean;
+  realtimeEvents: boolean;
   emailConcierge: boolean;
   conciergeLocalPart: string;
   conciergeModelMode: ConciergeModelMode;
@@ -116,6 +117,7 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
       (c.schoolEmailOtp !== undefined && typeof c.schoolEmailOtp !== "boolean") ||
       (c.captchaProtection !== undefined && typeof c.captchaProtection !== "boolean") ||
       (c.webPush !== undefined && typeof c.webPush !== "boolean") ||
+      (c.realtimeEvents !== undefined && typeof c.realtimeEvents !== "boolean") ||
       (c.manageSenderDmarc !== undefined && typeof c.manageSenderDmarc !== "boolean") ||
       (c.conciergeLocalPart !== undefined && !isConciergeLocalPart(c.conciergeLocalPart)) ||
       (c.conciergeModelId !== undefined && !isBedrockModelId(c.conciergeModelId)) ||
@@ -144,6 +146,7 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     captchaProtection: webPortal ? (c.captchaProtection ?? false) : false,
     manageSenderDmarc: c.manageSenderDmarc ?? false,
     webPush: webPortal ? (c.webPush ?? false) : false,
+    realtimeEvents: webPortal ? (c.realtimeEvents ?? true) : false,
     emailConcierge,
     conciergeLocalPart: c.conciergeLocalPart ?? defaultConciergeLocalPart,
     conciergeModelMode,
@@ -307,6 +310,51 @@ export class MailboxStack extends Stack {
     grantKeys(exporter, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
     mac.grant(exporter, "kms:GenerateMac");
 
+    let realtimeApi: appsync.EventApi | undefined;
+    if (c.webPortal && c.webDomain && c.realtimeEvents) {
+      const realtimeAuth = run("RealtimeAuthorizer", "realtime-auth", "authorize", {
+        STATE_TABLE: durable.tableName,
+        EPHEMERAL_TABLE: ephemeral.tableName,
+      }, 10);
+      grantKeys(realtimeAuth, ephemeral, ["GetItem"], ["RT#*"]);
+      grantKeys(realtimeAuth, durable, ["GetItem"], ["ACCOUNT#*"]);
+
+      realtimeApi = new appsync.EventApi(this, "InboxRealtime", {
+        apiName: `${this.stackName}-InboxRealtime`,
+        authorizationConfig: {
+          authProviders: [
+            { authorizationType: appsync.AppSyncAuthorizationType.IAM },
+            {
+              authorizationType: appsync.AppSyncAuthorizationType.LAMBDA,
+              lambdaAuthorizerConfig: {
+                handler: realtimeAuth,
+                resultsCacheTtl: Duration.seconds(60),
+                validationRegex: "^[A-Za-z0-9_-]{32,128}$",
+              },
+            },
+          ],
+          connectionAuthModeTypes: [appsync.AppSyncAuthorizationType.LAMBDA],
+          defaultPublishAuthModeTypes: [appsync.AppSyncAuthorizationType.IAM],
+          defaultSubscribeAuthModeTypes: [appsync.AppSyncAuthorizationType.LAMBDA],
+        },
+      });
+      realtimeApi.addChannelNamespace("inbox", {
+        code: appsync.Code.fromInline([
+          "import { util } from '@aws-appsync/utils';",
+          "export function onSubscribe(ctx) {",
+          "  const accountId = ctx.identity?.handlerContext?.accountId;",
+          "  if (!accountId || ctx.info.channel.path !== `/inbox/${accountId}`) {",
+          "    util.unauthorized();",
+          "  }",
+          "}",
+        ].join("\n")),
+        authorizationConfig: {
+          publishAuthModeTypes: [appsync.AppSyncAuthorizationType.IAM],
+          subscribeAuthModeTypes: [appsync.AppSyncAuthorizationType.LAMBDA],
+        },
+      });
+    }
+
     let student: lambda.Function | undefined;
     if (c.webPortal && c.webDomain) {
       student = run("StudentApi", "student", "handler", {
@@ -314,6 +362,7 @@ export class MailboxStack extends Stack {
         ...pushEnv,
         SCHOOL_EMAIL_RECOVERY: String(c.schoolEmailRecovery),
         SCHOOL_EMAIL_OTP: String(c.schoolEmailOtp),
+        ...(realtimeApi ? { REALTIME_HTTP_DNS: realtimeApi.httpDns, REALTIME_WS_DNS: realtimeApi.realtimeDns } : {}),
         ...(edgeProofSecret && !props.stageEdgeOrigin ? { EDGE_ORIGIN_PROOF_SECRET: edgeProofSecret.secretArn } : {}),
       });
       if (edgeProofSecret && !props.stageEdgeOrigin) edgeProofSecret.grantRead(student);
@@ -333,8 +382,8 @@ export class MailboxStack extends Stack {
         vapid.grantRead(notifier);
         notifier.addEventSource(new sources.SqsEventSource(pushQueue, { batchSize: 1, maxConcurrency: 5 }));
       }
-      grantKeys(student, ephemeral, ["GetItem", "PutItem", "DeleteItem", "ConditionCheckItem"], ["RATE#*", "VERIFY#*", "AUTH#*", "SESSION#*", "OTP#*"]);
-      grantKeys(student, ephemeral, ["UpdateItem"], ["RATE#OTP#*", "RATE#ALIAS_TRY#*", "OTP#*", "VERIFY#*"]);
+      grantKeys(student, ephemeral, ["GetItem", "PutItem", "DeleteItem", "ConditionCheckItem"], ["RATE#*", "VERIFY#*", "AUTH#*", "SESSION#*", "OTP#*", "RT#*"]);
+      grantKeys(student, ephemeral, ["UpdateItem"], ["RATE#OTP#*", "RATE#ALIAS_TRY#*", "RATE#RT#*", "OTP#*", "VERIFY#*"]);
       messages.grant(student, "dynamodb:Query");
       mac.grant(student, "kms:GenerateMac");
     }
@@ -358,8 +407,12 @@ export class MailboxStack extends Stack {
     const process = run("MailProcessor", "inbound", "processMail", {
       ...inboundEnv, RAW_BUCKET: raw.bucketName, MESSAGES_TABLE: messages.tableName,
       ...(pushQueue ? { PUSH_QUEUE_URL: pushQueue.queueUrl } : {}),
+      ...(realtimeApi ? { REALTIME_HTTP_DNS: realtimeApi.httpDns } : {}),
     });
     pushQueue?.grantSendMessages(process);
+    if (realtimeApi) {
+      realtimeApi.grant(process, appsync.AppSyncEventResource.ofChannelNamespace("inbox"), "appsync:EventPublish");
+    }
     for (const fn of [admit, process]) grantKeys(fn, durable, ["GetItem"], ["ACCOUNT#*", "ALIAS#*"]);
     grantKeys(process, durable, ["ConditionCheckItem"], ["ACCOUNT#*"]);
     messages.grant(process, "dynamodb:PutItem");
@@ -611,9 +664,12 @@ export class MailboxStack extends Stack {
       const certificate = new acm.Certificate(this, "WebCertificate", {
         domainName: c.webDomain, validation: acm.CertificateValidation.fromDns(zone),
       });
+      const csp = realtimeApi
+        ? `default-src 'self'; connect-src 'self' wss://${realtimeApi.realtimeDns}; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'`
+        : "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'";
       const security = new edge.ResponseHeadersPolicy(this, "Headers", {
         securityHeadersBehavior: {
-          contentSecurityPolicy: { contentSecurityPolicy: "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'", override: true },
+          contentSecurityPolicy: { contentSecurityPolicy: csp, override: true },
           contentTypeOptions: { override: true },
           frameOptions: { frameOption: edge.HeadersFrameOption.DENY, override: true },
           referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
@@ -668,6 +724,7 @@ export class MailboxStack extends Stack {
       new dns.ARecord(this, "WebIpv4", { zone, recordName: c.webDomain, target: webTarget });
       new dns.AaaaRecord(this, "WebIpv6", { zone, recordName: c.webDomain, target: webTarget });
       new CfnOutput(this, "StudentUrl", { value: origin });
+      if (realtimeApi) new CfnOutput(this, "RealtimeEndpoint", { value: `wss://${realtimeApi.realtimeDns}/event/realtime` });
     }
     new CfnOutput(this, "DeploymentMode", { value: c.deploymentMode });
     new CfnOutput(this, "AllowlistEndpoint", { value: `${staffApi.apiEndpoint}/staff/allowlist` });

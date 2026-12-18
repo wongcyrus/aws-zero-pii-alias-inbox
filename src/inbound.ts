@@ -9,6 +9,7 @@ import type { Account, Alias } from "./db.js";
 import { admitted, extractSecrets } from "./inbound-policy.js";
 import { defaultSystemId, now, parseSenders } from "./policy.js";
 import { mailDisplay } from "./mail-display.js";
+import { publishInboxEvent } from "./realtime-publish.js";
 
 const s3 = new S3Client({});
 const bucket = process.env.RAW_BUCKET!;
@@ -123,7 +124,10 @@ export async function processMail(event: SESEvent) {
                   ...(code ? { code } : {}), ...(link ? { link } : {}),
                 }, ConditionExpression: "attribute_not_exists(pk)" } },
               ]);
-              await queuePush(account.id, expiresAt);
+              await Promise.all([
+                queuePush(account.id, expiresAt),
+                publishInboxEvent(account.id),
+              ]);
             } catch (error) {
               if (!conflict(error)) throw error;
             }
