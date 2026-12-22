@@ -13,7 +13,7 @@
 
 The site, staff API, inbound verification email, and opt-in AI Email Concierge have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
 
-Choose a [deployment mode](../README.md#deployment-modes--required-settings) in the config or with `-c mode=...`. `pull-only`, `email-only`, and `concierge-only` omit the browser path, including CloudFront, WAF, the student HTTP API, and Web Push. `email-only` exposes both `myinbox` and the AI helper without the web app. `all` enables both email addresses and the web portal on the same accounts and aliases. The staff API and per-system alias pipeline remain in every mode.
+Choose a [deployment mode](../README.md#deployment-modes--required-settings) in the config or with `-c mode=...`. `pull-only`, `email-only`, and `concierge-only` omit the browser path, including CloudFront, WAF, the student HTTP API, and Web Push. `email-only` exposes both the deterministic email-pull address (`<pullLocalPart>@<mailDomain>`) and the AI concierge (`<conciergeLocalPart>@<mailDomain>`) without the web app. `all` enables both email addresses and the web portal on the same accounts and aliases. Both service local parts must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks. The staff API and per-system alias pipeline remain in every mode.
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ flowchart LR
     AppSync --> RTAuth["RealtimeAuthorizer Lambda<br/>Read-only RT#* + ACCOUNT#* check"]
     RTAuth --> State
     Student -->|"Read account inbox"| Messages
-    School -->|"Optional: email helper@..."| ConciergeRule["SES concierge receipt rule"]
+    School -->|"Optional: email <conciergeLocalPart>@..."| ConciergeRule["SES concierge receipt rule"]
     ConciergeRule --> ConciergeGate["ConciergeAdmission Lambda<br/>SPF + aligned envelope + loop guard"]
     ConciergeGate --> Concierge["ConciergeProcessor Lambda<br/>Strands Agents SDK + rate/token limits"]
     Concierge --> KMS
@@ -149,19 +149,19 @@ For **outbound SES bounce and complaint handling**, every outbound send uses a d
 
 ## Deterministic email retrieval
 
-In `pull-only`, `email-only`, and `all`, students email `myinbox@<mailDomain>` from their approved school inbox. A dedicated SES receipt rule invokes `EmailPull` synchronously with metadata only: no S3 action, body parsing, or Bedrock invocation on this request path. SES must report DMARC, SPF, spam, and virus `PASS`, with no DKIM `FAIL`; the envelope sender must match the normalized `From`. Automated and bulk requests are ignored.
+In `pull-only`, `email-only`, and `all`, students email the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`, required with no default or fallback) from their approved school inbox. A dedicated SES receipt rule invokes `EmailPull` synchronously with metadata only: no S3 action, body parsing, or Bedrock invocation on this request path. SES must report DMARC, SPF, spam, and virus `PASS`, with no DKIM `FAIL`; the envelope sender must match the normalized `From`. Automated and bulk requests are ignored, and `EmailPull` fails closed if `PULL_ADDRESS` is unset.
 
-The Lambda hashes the sender with KMS and checks the enabled roster entry and account. The first valid request activates a pending account. A DynamoDB transaction reserves one reply attempt per account per minute and deduplicates repeat processing of the same SES delivery. The reply goes only to the matched school address, never to `Reply-To`. It lists active aliases and up to ten unexpired codes or approved links for them. Mail arriving at an alias never triggers this reply.
+Before calling KMS, an atomic fleet-wide per-minute circuit breaker (`RATE#PULL#MIN#<minute>`, max 60/min) stops flood waves from amplifying KMS calls. The Lambda then hashes the sender with KMS and checks the enabled roster entry and account. The first valid request activates a pending account. A DynamoDB transaction reserves one reply attempt per account per minute and deduplicates repeat processing of the same SES delivery. The reply goes only to the matched school address, never to `Reply-To`, with `Auto-Submitted`, `Precedence: auto_reply`, and `X-Auto-Response-Suppress` loop-prevention headers. It lists active aliases and up to ten unexpired codes or approved links for them. Mail arriving at an alias never triggers this reply.
 
-`pull-only` stores only extracted verification fields and routing metadata for new service messages after temporary MIME staging. `email-only` also keeps bounded service-message text for the distinct AI helper, but the `myinbox` query does not read that text. The app does not store the pull request or the raw school address in its database; the delivered reply remains in the school mailbox and SES may maintain suppression records.
+`pull-only` stores only extracted verification fields and routing metadata for new service messages after temporary MIME staging. `email-only` also keeps bounded service-message text for the distinct AI helper, but the email-pull query does not read that text. The app does not store the pull request or the raw school address in its database; the delivered reply remains in the school mailbox and SES may maintain suppression records. To rotate `pullLocalPart` (or `conciergeLocalPart`), update `mailbox.config.json` and run `cdk deploy`—CloudFormation updates SES receipt rules, IAM `ses:FromAddress` locks, and Lambda env vars together with zero impact on DynamoDB state or KMS keys.
 
 ## Zero-PII AI Email Concierge (opt-in)
 
-When `emailConcierge: true` is configured, students can email the deployment's assistant address (default `helper@<mailDomain>`) directly from their institutional inbox without logging into the web portal. Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), the concierge adapts that SES + Strands Agents pattern for strict Zero-PII privacy and hard rate/token budgets:
+When `emailConcierge: true` is configured, students can email the deployment's explicitly configured non-guessable assistant address (`<conciergeLocalPart>@<mailDomain>`, 6–32 chars, no default or fallback) directly from their institutional inbox without logging into the web portal. Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), the concierge adapts that SES + Strands Agents pattern for strict Zero-PII privacy and hard rate/token budgets:
 
 ```mermaid
 flowchart TD
-    School["Student school inbox"] -->|"SMTP to helper@inbox.example.edu"| SES["SES concierge receipt rule<br/>TLS + spam/virus scan"]
+    School["Student school inbox"] -->|"SMTP to <conciergeLocalPart>@inbox.example.edu"| SES["SES concierge receipt rule<br/>TLS + spam/virus scan"]
     SES --> Admit{"ConciergeAdmission Lambda (18 KB)<br/>SPF=PASS, DKIM!=FAIL, schoolDomains,<br/>aligned Return-Path==From, no loop headers?"}
     Admit -->|"No"| Stop["STOP_RULE before S3 staging"]
     Admit -->|"Yes"| Stage["Stage raw MIME in private S3"]

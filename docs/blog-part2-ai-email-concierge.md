@@ -8,9 +8,9 @@ Tags: `Amazon Ergo`, `Amazon Bedrock`, `Amazon SES`, `Strands Agents`, `Trainium
 
 In [Part 1](blog-part1-zero-pii-alias-inbox.md), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with a 15-minute retrieval window and two-phase rotation.
 
-Students don't need an AI assistant just to get a code. In `email-only`, they send a blank message to `myinbox@<mailDomain>` to retrieve their aliases and recent codes or approved links. They email `helper@<mailDomain>` to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires a web portal, and verification mail is never automatically forwarded.
+Students don't need an AI assistant just to get a code. In `email-only`, they send a blank message to the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) to retrieve their aliases and recent codes or approved links. They email a separate configured non-guessable concierge address (`<conciergeLocalPart>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires a web portal, neither uses a guessable default like `myinbox@` or `helper@` (zero fallbacks in config or Lambda runtime), and verification mail is never automatically forwarded.
 
-The addresses share the same roster and alias data, not the same handler. `myinbox` reads SES metadata only, requires a DMARC `PASS`, and never stages the request body or calls Bedrock. `helper` has its own SES admission and Lambda processor; it briefly stages raw mail so it can read the question. The helper can also answer verification questions through account-scoped tools, but routine retrieval need not take that path.
+The addresses share the same roster and alias data, not the same handler. The pull route reads SES metadata only, requires a DMARC `PASS`, enforces a pre-KMS 60/min fleet circuit breaker, and never stages the request body or calls Bedrock. The concierge has its own SES admission and Lambda processor; it briefly stages raw mail so it can read the question. The concierge can also answer verification questions through account-scoped tools, but routine retrieval need not take that path.
 
 Inspired by the AWS Messaging & Targeting blog post [**Answer customer email with Amazon SES and Amazon Bedrock AgentCore**](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), we put **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`) into production inside our **Zero-PII AI Email Concierge** using the **Strands Agents TypeScript SDK** (`@strands-agents/sdk`)—while also supporting **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`) and an intelligent **`nova2-ergo-fallback`** capability-escalation mode via a single `conciergeModelMode` setting.
 
@@ -50,7 +50,7 @@ Here is a real threaded reply from the live **Amazon Ergo 1.0** concierge in Out
 The reference AWS blog shows how Amazon SES and Strands Agents turn email itself into a conversational interface for persistent customer-support workflows backed by Bedrock AgentCore. For an anonymous verification gateway, however, we have two opposite requirements:
 
 1. **No raw address in the roster or persistent chat history:** The roster lookup uses a keyed HMAC, which is pseudonymous, not anonymous. The helper's temporary S3 object contains raw mail. Sender-address scrubbing reduces what the model sees but is not general PII redaction. SES and the school mailbox still handle real addresses and delivered replies.
-2. **Keep routine retrieval off the model path:** `email-only` omits the student portal and WAF while keeping `myinbox` available even if the helper is throttled or Bedrock is unavailable. Helper limits bound request and token usage; they aren't an AWS spending cap.
+2. **Keep routine retrieval off the model path:** `email-only` omits the student portal and WAF while keeping deterministic email pull available even if the concierge is throttled or Bedrock is unavailable. Concierge limits bound request and token usage; they aren't an AWS spending cap.
 
 ![The metadata-only myinbox route bypasses the helper's temporary staging, model, and tools](images/blog-v2-helper-pipeline.svg)
 
@@ -94,11 +94,11 @@ Every authenticated request passes through atomic DynamoDB TTL counters (`RATE#C
 | **Per-user token budget** | `15,000` tokens / day | Per `account.id` | Skips Bedrock (`$0`) → replies with deterministic alias & OTP summary |
 | **Fleet token budget** | `300,000` tokens / day | Global | Skips Bedrock (`$0`) → replies with deterministic alias & OTP summary |
 
-The concierge can send a loop-safe, non-LLM reminder, limited to one per ten minutes. When a daily token budget is exhausted or Bedrock is busy, its deterministic fallback can still return aliases and codes without another model call. That fallback is part of `helper`, not the `myinbox` route. SES and backend processing still incur usage charges.
+The concierge can send a loop-safe, non-LLM reminder, limited to one per ten minutes. When a daily token budget is exhausted or Bedrock is busy, its deterministic fallback can still return aliases and codes without another model call. That fallback is part of the AI concierge, not the deterministic email-pull route. SES and backend processing still incur usage charges.
 
 ### Stage 5: Inside the Strands Agent — Design, Smart Failover & 6-Layer Protection
 
-Running an LLM behind an email address—especially a 1.1T frontier coding model like **Amazon Ergo 1.0**—means you must defend against two very different adversaries: **external attackers** (prompt injection, phishing link injection, spoofing) and **legitimate allowlisted users trying to free-ride** (emailing `helper@` to solve Python homework or translate essays on your AWS bill).
+Running an LLM behind an email address—especially a 1.1T frontier coding model like **Amazon Ergo 1.0**—means you must defend against two very different adversaries: **external attackers** (prompt injection, phishing link injection, spoofing) and **legitimate allowlisted users trying to free-ride** (emailing the concierge to solve Python homework or translate essays on your AWS bill).
 
 Inside `ConciergeProcessor`, a guardrail or scope refusal never triggers escalation. An in-scope model failure can trigger the configured fallback, or a deterministic reply if another model call isn't available.
 
@@ -127,11 +127,13 @@ Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every r
 
 ---
 
-## Deploying the helper alongside `myinbox`
+## Deploying the concierge alongside deterministic email pull
 
-Set `deploymentMode` to `email-only` for both email addresses without the student web stack or WAF. Use `concierge-only` for just `helper`, `both` for the web portal plus `helper` (no `myinbox`), or `all` to enable the web portal, `myinbox`, and `helper` together. If students don't need the assistant, choose `pull-only` for `myinbox` without Bedrock or `web-only` for passkey-based viewing.
+Set `deploymentMode` to `email-only` for both email addresses without the student web stack or WAF. Use `concierge-only` for just the AI concierge, `both` for the web portal plus the concierge (no pull route), or `all` to enable the web portal, email pull, and AI concierge together. If students don't need the assistant, choose `pull-only` for deterministic retrieval without Bedrock or `web-only` for passkey-based viewing.
 
-For a new installation, the examples below use quick setup. For an existing stack, keep its private config and review `npx cdk diff -c config=mailbox.config.json -c mode=email-only` before deploying. Verify both SES routes with an approved school mailbox: `myinbox` requires stricter sender checks than `helper`, so a working helper reply does not prove the retrieval address will work. See the [setup and migration instructions](../README.md#email-only-pull).
+To prevent predictable-address spam and eliminate insecure default fallbacks, CDK **requires** explicit non-guessable 6–32 character `pullLocalPart` and `conciergeLocalPart` values whenever those channels are enabled (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, or `verify`), and you can rotate either address anytime by updating `mailbox.config.json` and running `cdk deploy`.
+
+For a new installation, the examples below use quick setup. For an existing stack, keep its private config and review `npx cdk diff -c config=mailbox.config.json -c mode=email-only` before deploying. Verify both SES routes with an approved school mailbox: email pull requires stricter sender checks than the concierge, so a working concierge reply does not prove the retrieval address will work. See the [setup and migration instructions](../README.md#email-only-pull).
 
 Choose a concierge model via `conciergeModelMode` in `mailbox.config.json` (or `-c modelMode=...` / `--model-mode ...`):
 
@@ -140,8 +142,10 @@ Choose a concierge model via `conciergeModelMode` in `mailbox.config.json` (or `
 <SimpleTab name="Amazon Ergo 1.0 (Default)">
 
 ```bash
-# Quick setup with separate retrieval and helper addresses
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only --model-mode ergo
+# Quick setup with explicit non-guessable retrieval and concierge addresses (zero defaults)
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
+  --mode email-only --model-mode ergo \
+  --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
 # Or deploy an existing config with CDK
 npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -c modelMode=ergo
@@ -155,7 +159,9 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 
 ```bash
 # Lowest input token cost
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only --model-mode nova2
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
+  --mode email-only --model-mode nova2 \
+  --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
 # Or with CDK
 npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -c modelMode=nova2
@@ -169,7 +175,9 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 
 ```bash
 # Try Nova 2 Lite first; escalate to Amazon Ergo 1.0 when Nova 2 cannot answer or errors
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only --model-mode nova2-ergo-fallback
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
+  --mode email-only --model-mode nova2-ergo-fallback \
+  --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
 # Or with CDK
 npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -c modelMode=nova2-ergo-fallback
@@ -183,11 +191,11 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 
 | Mode | Student interfaces | Illustrative fixed monthly baseline |
 | - | - | - |
-| `pull-only` | `myinbox` | **$1.80** |
-| `email-only` | `myinbox` + `helper` | **$1.90** |
+| `pull-only` | Email pull (`<pullLocalPart>@`) | **$1.80** |
+| `email-only` | Email pull + AI concierge | **$1.90** |
 | `web-only` | Portal | **$11.20 through January 2027; ~$9.50 from February 2027** |
 
-These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. SES, compute, storage, and helper model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all helper turns and fallbacks; `myinbox` uses none. See the [cost and security guide](costs.md) for rate assumptions and the `concierge-only`, `both`, and `all` variants.
+These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. SES, compute, storage, and concierge model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all concierge turns and fallbacks; email pull uses none. See the [cost and security guide](costs.md) for rate assumptions and the `concierge-only`, `both`, and `all` variants.
 
 The two email paths share a residual risk: anyone with access to the student's school inbox may see delivered replies, even after the app stops serving the original message. For a deployment that must avoid creating mail copies of retrieved codes, consider `web-only` with passkeys. [Part 3](blog-part3-email-only-inbox.md) walks through that choice.
 

@@ -140,6 +140,22 @@ Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"
   - Per-user & global request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) — sends a helpful `$0` non-LLM rate-limit reminder (capped at 1 per 10 minutes per user) with the web portal link; unknown/disabled senders are silently dropped.
   - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 1024`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
 
+### Rotating service email addresses (`pullLocalPart` / `conciergeLocalPart`)
+
+Both `pullLocalPart` and `conciergeLocalPart` have **zero defaults or fallbacks**—CDK requires explicit non-guessable 6–32 character local parts whenever those channels are enabled (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, `verify`), and the Lambda handlers fail closed if their environment variables are missing.
+
+To rotate either service address at any time with zero impact on student accounts, aliases, passkeys, DynamoDB tables, or KMS keys:
+
+```sh
+# 1. Generate fresh random 48-bit local parts in your private mailbox.config.json
+node -e 'const fs=require("node:fs"),c=require("node:crypto"),f="mailbox.config.json",j=JSON.parse(fs.readFileSync(f,"utf8"));j.pullLocalPart="pull-"+c.randomBytes(6).toString("hex");j.conciergeLocalPart="ask-"+c.randomBytes(6).toString("hex");fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n",{mode:0o600});console.log({pullLocalPart:j.pullLocalPart,conciergeLocalPart:j.conciergeLocalPart});'
+
+# 2. Redeploy (updates SES receipt rules, IAM ses:FromAddress locks, Lambda env vars, and /api/config in sync)
+npx cdk deploy StudentMailbox -c config=mailbox.config.json
+```
+
+Rotation is an **immediate cutover**: once deployed, the old service address stops matching the SES receipt rule right away, and the web portal's pre-login assistant card updates automatically from `/api/config`.
+
 ### Optional browser notifications & real-time inbox push (AWS AppSync Events)
 
 In `web-only`, `both`, and `all` modes, live inbox updates use **AWS AppSync Events** (`realtimeEvents: true` by default, `$0.00/mo` fixed idle cost, `$0.08 / 1M` connection-minutes) instead of 5-second HTTP polling. `POST /api/realtime/token` mints a short-lived (15-min), per-account rate-limited subscribe-only token (keeping the `__Host-mailbox` cookie out of WebSocket headers), `RealtimeAuthorizer` verifies active account + matching `epoch` (60s cache TTL, read-only on `RT#*` and `ACCOUNT#*`), the `inbox` namespace `onSubscribe` handler locks every browser strictly to `/inbox/<accountId>` (blocking cross-student and wildcard subscriptions), and `MailProcessor` alone holds IAM `appsync:EventPublish` to send a payload-free `{"type":"new-mail"}` signal (zero PII or OTPs over WebSocket).
