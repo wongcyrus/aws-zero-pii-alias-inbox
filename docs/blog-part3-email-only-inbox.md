@@ -1,5 +1,7 @@
 # Part 3: An Email Inbox You Only Use When You Need It
 
+![Part 3 cover: Your school inbox. Codes on demand.](builder-center/assets/blog-cover-part3-1200x630.jpg)
+
 *AWS Zero-PII Alias Inbox series: [Part 1: Alias inbox architecture](blog-part1-zero-pii-alias-inbox.md) · [Part 2: AI email concierge](blog-part2-ai-email-concierge.md)*
 
 A student opens a cloud lab and enters the alias assigned to that lab. The service sends a sign-in code to the alias, not to the student's school address. Now the student needs that code. A second website can solve this, and so can a chatbot, but neither is necessary: the student already has a school inbox.
