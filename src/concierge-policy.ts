@@ -478,7 +478,8 @@ export function formatDeterministicFallback(
       if (msg.code) parts.push(`  Code: ${msg.code}`);
       if (msg.link) parts.push(`  Link: ${msg.link}`);
       if (msg.body) {
-        const snippet = msg.body.length > 280 ? `${msg.body.slice(0, 279)}…` : msg.body;
+        const cleanBody = stripUntrustedUrlsFromText(msg.body, msg.link);
+        const snippet = cleanBody.length > 280 ? `${cleanBody.slice(0, 279)}…` : cleanBody;
         parts.push(`  ${snippet}`);
       }
       lines.push(parts.join("\n"));

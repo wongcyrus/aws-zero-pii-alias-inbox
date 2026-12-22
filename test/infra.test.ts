@@ -153,12 +153,16 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
     .find(([id]) => id.startsWith("StudentApi"))?.[1];
   assert.equal(studentOff?.Properties.Environment.Variables.CONCIERGE_ADDRESS, undefined);
 
-  // Enabled opt-in
+  // Enabled opt-in: StudentApi NEVER receives CONCIERGE_ADDRESS or PULL_ADDRESS; AdminImport retains them for staff invites
   const on = synth(true);
   on.resourceCountIs("AWS::SES::ReceiptRule", 2);
   const studentOn = Object.entries(on.findResources("AWS::Lambda::Function"))
     .find(([id]) => id.startsWith("StudentApi"))?.[1];
-  assert.equal(studentOn?.Properties.Environment.Variables.CONCIERGE_ADDRESS, `${conciergeLocalPart}@inbox.example.edu`);
+  assert.equal(studentOn?.Properties.Environment.Variables.CONCIERGE_ADDRESS, undefined);
+  assert.equal(studentOn?.Properties.Environment.Variables.PULL_ADDRESS, undefined);
+  const adminOn = Object.entries(on.findResources("AWS::Lambda::Function"))
+    .find(([id]) => id.startsWith("AdminImport"))?.[1];
+  assert.equal(adminOn?.Properties.Environment.Variables.CONCIERGE_ADDRESS, `${conciergeLocalPart}@inbox.example.edu`);
   on.hasResourceProperties("AWS::SES::ReceiptRule", {
     Rule: Match.objectLike({
       Name: "student-mailbox-concierge",
@@ -410,6 +414,30 @@ test("AppSync Events provisions IAM-only publish, Lambda-authorized per-account 
   const publishStmt = mailStmts.find((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes("appsync:EventPublish"));
   assert.ok(publishStmt);
 
+  // CloudFront HTML CSP uses regional wildcard (never leaks specific AppSync API hostname) and /api/* uses strict default-src 'none'
+  const headerPolicies = Object.entries(webTemplate.findResources("AWS::CloudFront::ResponseHeadersPolicy"));
+  const htmlPolicy = headerPolicies.find(([id]) => id.startsWith("Headers"))?.[1];
+  const apiPolicy = headerPolicies.find(([id]) => id.startsWith("ApiHeaders"))?.[1];
+  assert.ok(htmlPolicy);
+  assert.ok(apiPolicy);
+  const htmlCsp = htmlPolicy.Properties.ResponseHeadersPolicyConfig.SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy;
+  assert.equal(typeof htmlCsp, "string", "HTML CSP must be a static string without AppSync Fn::GetAtt/Fn::Join tokens");
+  assert.ok(htmlCsp.includes("connect-src 'self' wss://*.appsync-realtime-api.us-east-1.amazonaws.com"));
+  assert.equal(
+    apiPolicy.Properties.ResponseHeadersPolicyConfig.SecurityHeadersConfig.ContentSecurityPolicy.ContentSecurityPolicy,
+    "default-src 'none'; frame-ancestors 'none'",
+  );
+  const expectedRemoved = ["server", "x-amz-server-side-encryption", "x-amz-request-id", "x-amz-id-2"].sort();
+  for (const policy of [htmlPolicy, apiPolicy]) {
+    const removed = (policy.Properties.ResponseHeadersPolicyConfig.RemoveHeadersConfig.Items as Array<{ Header: string }>)
+      .map((item) => item.Header).sort();
+    assert.deepEqual(removed, expectedRemoved);
+  }
+  const distConfig = Object.values(webTemplate.findResources("AWS::CloudFront::Distribution"))[0].Properties.DistributionConfig;
+  const apiBehavior = (distConfig.CacheBehaviors as Array<{ PathPattern: string; ResponseHeadersPolicyId?: { Ref?: string } }>)
+    .find((b) => b.PathPattern === "/api/*");
+  assert.ok(apiBehavior?.ResponseHeadersPolicyId?.Ref?.startsWith("ApiHeaders"));
+
   // Omitting webPortal omits AppSync Events completely
   const { webDomain: _omitted, ...noWeb } = raw;
   const conciergeOnly = Template.fromStack(new MailboxStack(new App(), "RealtimeConciergeOnlyStack", {
@@ -418,4 +446,92 @@ test("AppSync Events provisions IAM-only publish, Lambda-authorized per-account 
   }));
   conciergeOnly.resourceCountIs("AWS::AppSync::Api", 0);
   conciergeOnly.resourceCountIs("AWS::AppSync::ChannelNamespace", 0);
+});
+
+test("GET /api/config returns only boolean flags (no email addresses or AppSync hostnames) while POST /api/realtime/token returns AppSync DNS only when authenticated", async () => {
+  const { mockAws } = await import("./fixtures/aws.js");
+  const { digest, opaque } = await import("../src/policy.js");
+  const { tables } = mockAws();
+
+  const httpDns = "abc123.appsync-api.us-east-1.amazonaws.com";
+  const realtimeDns = "abc123.appsync-realtime-api.us-east-1.amazonaws.com";
+  const conciergeLocalPart = "ask-9q3w8n";
+  Object.assign(process.env, {
+    AWS_REGION: "us-east-1",
+    STATE_TABLE: "state",
+    EPHEMERAL_TABLE: "ephemeral",
+    MESSAGES_TABLE: "messages",
+    MAC_KEY: "test-key",
+    MAIL_DOMAIN: "inbox.example.edu",
+    SCHOOL_DOMAINS: '["students.example.edu"]',
+    ORIGIN: "https://mailbox.example.edu",
+    RP_ID: "mailbox.example.edu",
+    VERIFICATION_SENDER: "verify@inbox.example.edu",
+    SCHOOL_EMAIL_RECOVERY: "false",
+    SCHOOL_EMAIL_OTP: "true",
+    PUSH_TABLE: "push",
+    CONCIERGE_ADDRESS: `${conciergeLocalPart}@inbox.example.edu`,
+    REALTIME_HTTP_DNS: httpDns,
+    REALTIME_WS_DNS: realtimeDns,
+  });
+  const { handler } = await import("../src/student.js");
+
+  const makeEvent = (method: "GET" | "POST", path: string, extra?: { cookies?: string[]; body?: string }) => ({
+    version: "2.0" as const,
+    routeKey: `${method} ${path}`,
+    rawPath: path,
+    rawQueryString: "",
+    isBase64Encoded: false,
+    headers: { origin: "https://mailbox.example.edu", "content-type": "application/json" },
+    ...(extra?.cookies ? { cookies: extra.cookies } : {}),
+    ...(extra?.body !== undefined ? { body: extra.body } : {}),
+    requestContext: {
+      accountId: "test", apiId: "test", domainName: "mailbox.example.edu", domainPrefix: "mailbox",
+      http: { method, path, protocol: "HTTP/1.1", sourceIp: "127.0.0.1", userAgent: "test" },
+      requestId: "req-1", routeKey: `${method} ${path}`, stage: "$default", time: "", timeEpoch: 0,
+    },
+  });
+
+  // Unauthenticated GET /api/config must return ONLY booleans
+  const configRes = await handler(makeEvent("GET", "/api/config"));
+  assert.equal(configRes.statusCode, 200);
+  const rawBody = configRes.body ?? "";
+  assert.doesNotMatch(rawBody, /@|ask-9q3w8n|appsync-api|appsync-realtime-api|amazonaws\.com/i);
+  const parsed = JSON.parse(rawBody) as Record<string, unknown>;
+  for (const [key, value] of Object.entries(parsed)) {
+    assert.equal(typeof value, "boolean", `GET /api/config key "${key}" must be boolean`);
+  }
+  assert.deepEqual(parsed, {
+    emailRecovery: false,
+    schoolEmailOtp: true,
+    captchaProtection: false,
+    webPush: true,
+    realtimeEnabled: true,
+  });
+
+  // Unauthenticated POST /api/realtime/token must fail with 401 and leak no hostnames
+  const unauthTokenRes = await handler(makeEvent("POST", "/api/realtime/token", { body: "{}" }));
+  assert.equal(unauthTokenRes.statusCode, 401);
+  assert.doesNotMatch(unauthTokenRes.body ?? "", /appsync-api|appsync-realtime-api|amazonaws\.com/i);
+
+  // Authenticated POST /api/realtime/token returns httpDns, realtimeDns, channel, token, expiresAt
+  const sessionToken = opaque();
+  const nowSec = Math.floor(Date.now() / 1000);
+  tables.set(`ephemeral/SESSION#${digest(sessionToken)}`, {
+    pk: `SESSION#${digest(sessionToken)}`, id: "acct-rt-1", epoch: 1, verifiedAt: nowSec, expiresAt: nowSec + 3600,
+  });
+  tables.set("state/ACCOUNT#acct-rt-1", {
+    pk: "ACCOUNT#acct-rt-1", id: "acct-rt-1", alias: "amber-river@inbox.example.edu", status: "active", epoch: 1,
+  });
+  const authTokenRes = await handler(makeEvent("POST", "/api/realtime/token", {
+    cookies: [`__Host-mailbox=${sessionToken}`],
+    body: "{}",
+  }));
+  assert.equal(authTokenRes.statusCode, 200);
+  const tokenBody = JSON.parse(authTokenRes.body ?? "{}") as Record<string, unknown>;
+  assert.equal(tokenBody.httpDns, httpDns);
+  assert.equal(tokenBody.realtimeDns, realtimeDns);
+  assert.equal(tokenBody.channel, "/inbox/acct-rt-1");
+  assert.equal(typeof tokenBody.token, "string");
+  assert.equal(typeof tokenBody.expiresAt, "number");
 });

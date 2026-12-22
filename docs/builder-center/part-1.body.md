@@ -61,8 +61,8 @@ All deployments share staff administration and verification-mail processing. AWS
    - **Amazon Route 53 + AWS Certificate Manager (ACM) + Amazon CloudFront + Amazon S3 (OAC):** Serves a zero-framework HTML/TypeScript/CSS portal with strict CSP (`default-src 'self'`), HSTS, `X-Frame-Options: DENY`, and `no-referrer`.
    - **Optional AWS WAF:** When `captchaProtection: true`, WAF enforces CAPTCHA on `/api/email-code/start` and recovery bursts plus IP rate limits on `/api/*`.
    - **Runtime origin-proof via AWS Secrets Manager:** CloudFront attaches an `x-mailbox-origin-proof` header stored in Secrets Manager; `StudentApi` verifies it with `timingSafeEqual` so attackers cannot bypass WAF by calling API Gateway directly.
-   - **Passwordless WebAuthn Passkeys + optional 8-digit Email OTP:** `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), atomic 5-guess / 5-minute OTP caps, and dynamic `GET /api/config` discovery.
-   - **Real-time push via AWS AppSync Events (`realtimeEvents: true`, `$0.00/mo` fixed idle cost):** `POST /api/realtime/token` mints a 15-minute subscribe-only token (keeping cookies out of WebSocket headers), `RealtimeAuthorizer` checks `RT#*` + `ACCOUNT#*` read-only, the `inbox` namespace `onSubscribe` handler locks each browser to `/inbox/<accountId>`, and `MailProcessor` alone holds IAM `appsync:EventPublish` to emit a payload-free `{"type":"new-mail"}` signal.
+   - **Passwordless WebAuthn Passkeys + optional 8-digit Email OTP:** `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), atomic 5-guess / 5-minute OTP caps, and boolean-only `GET /api/config` login-UI switches (never exposing service email addresses or AppSync hostnames before sign-in).
+   - **Real-time push via AWS AppSync Events (`realtimeEvents: true`, `$0.00/mo` fixed idle cost):** Public `GET /api/config` exposes only `realtimeEnabled: true`; authenticated `POST /api/realtime/token` returns the AppSync hostnames and a 15-minute subscribe-only token (keeping cookies out of WebSocket headers and AWS hostnames private until sign-in), `RealtimeAuthorizer` checks `RT#*` + `ACCOUNT#*` read-only, the `inbox` namespace `onSubscribe` handler locks each browser to `/inbox/<accountId>`, and `MailProcessor` alone holds IAM `appsync:EventPublish` to emit a payload-free `{"type":"new-mail"}` signal.
 2. **Plane 2 — Isolated Staff Admin & Zero-PII Outbound Feedback (Always On):**
    - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in Lambda RAM via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
    - All outbound-sending Lambdas (`AdminImport`, `StudentApi`, `EmailPull`, `ConciergeProcessor`) restrict IAM `ses:Recipients` strictly to `*@<schoolDomain>` (`ForAllValues:StringLike` + `Null: false`) and lock `ses:FromAddress` to their exact sender address.
@@ -94,7 +94,7 @@ Protecting Amazon SES reputation without storing PII or linking identities acros
 
 ## Web portal experience
 
-The sign-in screen offers passwordless passkey login, an expandable 8-digit email-code fallback, and—when the AI Email Concierge is enabled—a dynamic **Email Assistant** card loaded from `GET /api/config` (no hardcoded deployment domains):
+The sign-in screen offers passwordless passkey login and an expandable 8-digit email-code fallback. Public `GET /api/config` returns only boolean login-UI switches and never exposes service email addresses or AppSync hostnames before sign-in—students receive `PullAddress` or `ConciergeAddress` privately from staff or invitation emails:
 
 **Insert image 3 here using the Builder Center editor.**
 

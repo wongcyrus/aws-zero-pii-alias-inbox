@@ -367,6 +367,8 @@ test("runConciergeAgent stops via Strands InvokeLimits when token budget is exce
           expiresAt: 1700000900,
           subject: "Your authentication code",
           code: "87654321",
+          link: "https://login.example.org/verify?t=1",
+          body: "Open https://login.example.org/verify?t=1 or https://phish.example/steal",
         },
       ],
     },
@@ -377,6 +379,8 @@ test("runConciergeAgent stops via Strands InvokeLimits when token budget is exce
   assert.match(fallback, /new-alias@inbox\.example\.edu/);
   assert.match(fallback, /old-alias@inbox\.example\.edu/);
   assert.match(fallback, /87654321/);
+  assert.match(fallback, /https:\/\/login\.example\.org\/verify\?t=1/);
+  assert.doesNotMatch(fallback, /phish\.example/);
 });
 
 test("formatRateLimitNotice explains cooldown, hourly, daily, and global limits with portal fallback", () => {

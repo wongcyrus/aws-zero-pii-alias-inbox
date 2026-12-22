@@ -120,6 +120,9 @@ test("Chrome integrates roster import, passkey and email sign-in, mail delivery,
   const chrome = await headlessChrome(t);
   await chrome.navigate(`${origin}/#verify=${token}`);
   await chrome.wait("invitation and page configuration", visible("#invitation-otp"));
+  const publicConfig = await (await fetch(`${origin}/api/config`)).json() as Record<string, unknown>;
+  assert.ok(Object.values(publicConfig).every((v) => typeof v === "boolean"), "Public /api/config must return only booleans");
+  assert.equal(await chrome.evaluate("document.querySelector('#email-concierge')"), null);
   assert.match(await chrome.evaluate<string>("document.querySelector('#verification').innerText"), /Invited email address/);
   assert.doesNotMatch(await chrome.evaluate<string>("document.querySelector('#verification').innerText"), /\b(?:school|teacher|student)\b/i);
   assert.ok(await chrome.evaluate(`['verification-email', 'otp-email', 'school-email', 'copy-email'].every(id => {

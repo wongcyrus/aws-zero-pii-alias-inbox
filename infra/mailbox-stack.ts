@@ -304,6 +304,9 @@ export class MailboxStack extends Stack {
       ORIGIN: origin,
       VERIFICATION_SENDER: verificationSender,
       SES_CONFIGURATION_SET: sendingConfigSet.configurationSetName,
+    };
+    const adminVerificationEnv = {
+      ...verificationEnv,
       ...(conciergeAddress ? { CONCIERGE_ADDRESS: conciergeAddress } : {}),
       ...(pullAddress ? { PULL_ADDRESS: pullAddress } : {}),
     };
@@ -315,7 +318,7 @@ export class MailboxStack extends Stack {
     new watch.Alarm(this, "FeedbackProcessorErrors", {
       metric: feedback.metricErrors({ period: Duration.minutes(5) }), threshold: 1, evaluationPeriods: 1,
     });
-    const admin = run("AdminImport", "admin", "handler", { ...allowlistEnv, ...verificationEnv }, 29);
+    const admin = run("AdminImport", "admin", "handler", { ...allowlistEnv, ...adminVerificationEnv }, 29);
     grantKeys(admin, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
     grantKeys(admin, durable, ["PutItem", "UpdateItem"], ["WL#*", "ACCOUNT#*", "ALIAS#*"]);
     grantKeys(admin, durable, ["ConditionCheckItem"], ["ACCOUNT#*"]);
@@ -737,8 +740,9 @@ export class MailboxStack extends Stack {
         domainName: c.webDomain, validation: acm.CertificateValidation.fromDns(zone),
       });
       const csp = realtimeApi
-        ? `default-src 'self'; connect-src 'self' wss://${realtimeApi.realtimeDns}; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'`
+        ? `default-src 'self'; connect-src 'self' wss://*.appsync-realtime-api.${this.region}.amazonaws.com; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'`
         : "default-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'";
+      const strippedHeaders = ["server", "x-amz-server-side-encryption", "x-amz-request-id", "x-amz-id-2"];
       const security = new edge.ResponseHeadersPolicy(this, "Headers", {
         securityHeadersBehavior: {
           contentSecurityPolicy: { contentSecurityPolicy: csp, override: true },
@@ -747,6 +751,17 @@ export class MailboxStack extends Stack {
           referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
           strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
         },
+        removeHeaders: strippedHeaders,
+      });
+      const apiHeaders = new edge.ResponseHeadersPolicy(this, "ApiHeaders", {
+        securityHeadersBehavior: {
+          contentSecurityPolicy: { contentSecurityPolicy: "default-src 'none'; frame-ancestors 'none'", override: true },
+          contentTypeOptions: { override: true },
+          frameOptions: { frameOption: edge.HeadersFrameOption.DENY, override: true },
+          referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
+          strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
+        },
+        removeHeaders: strippedHeaders,
       });
       const captchaHeaders = c.captchaProtection ? new edge.ResponseHeadersPolicy(this, "CaptchaHeaders", {
         securityHeadersBehavior: {
@@ -755,6 +770,7 @@ export class MailboxStack extends Stack {
           referrerPolicy: { referrerPolicy: edge.HeadersReferrerPolicy.NO_REFERRER, override: true },
           strictTransportSecurity: { accessControlMaxAge: Duration.days(365), override: true },
         },
+        removeHeaders: strippedHeaders,
       }) : undefined;
       const webAcl = c.captchaProtection ? mailboxWebAcl(this) : undefined;
       const assetOrigin = origins.S3BucketOrigin.withOriginAccessControl(assets);
@@ -783,7 +799,7 @@ export class MailboxStack extends Stack {
             viewerProtocolPolicy: edge.ViewerProtocolPolicy.HTTPS_ONLY,
             allowedMethods: edge.AllowedMethods.ALLOW_ALL, cachePolicy: edge.CachePolicy.CACHING_DISABLED,
             originRequestPolicy: edge.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
-            responseHeadersPolicy: security,
+            responseHeadersPolicy: apiHeaders,
           },
         },
       });

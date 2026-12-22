@@ -1,7 +1,7 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import type { PublicKeyCredentialCreationOptionsJSON, PublicKeyCredentialRequestOptionsJSON } from "@simplewebauthn/browser";
 import { pushSettings } from "./push.js";
-import { createRealtimeClient, type RealtimeConfig, type RealtimeTokenResponse } from "./realtime.js";
+import { createRealtimeClient, type RealtimeTokenResponse } from "./realtime.js";
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 type Tone = "info" | "success" | "error";
@@ -791,10 +791,6 @@ $("copy-address").addEventListener("click", () => {
   void copyText($("alias").textContent ?? "", $<HTMLButtonElement>("copy-address"), "Alias address copied.");
 });
 
-$("copy-concierge").addEventListener("click", () => {
-  void copyText($("concierge-address").textContent ?? "", $<HTMLButtonElement>("copy-concierge"), "Email assistant address copied.");
-});
-
 $("address-copy").addEventListener("submit", action(async () => {
   const field = $<HTMLInputElement>("copy-email");
   const email = field.value;
@@ -819,23 +815,14 @@ void request<{
   schoolEmailOtp: boolean;
   captchaProtection: boolean;
   webPush?: boolean;
-  conciergeAddress?: string;
-  realtime?: RealtimeConfig;
+  realtimeEnabled?: boolean;
 }>("config").then(({
-  emailRecovery, schoolEmailOtp, captchaProtection, webPush: notifications, conciergeAddress, realtime: realtimeConfig,
+  emailRecovery, schoolEmailOtp, captchaProtection, webPush: notifications, realtimeEnabled,
 }) => {
-  realtime.configure(realtimeConfig);
+  realtime.configure(Boolean(realtimeEnabled));
   show("school-recovery", emailRecovery);
   show("school-otp", schoolEmailOtp);
   show("email-signin-divider", schoolEmailOtp);
-  if (conciergeAddress) {
-    $("concierge-address").textContent = conciergeAddress;
-    $<HTMLAnchorElement>("mailto-concierge").href =
-      `mailto:${encodeURIComponent(conciergeAddress)}?subject=${encodeURIComponent("My aliases and recent codes")}`;
-    show("email-concierge", true);
-  } else {
-    show("email-concierge", false);
-  }
   emailCaptchaRequired = captchaProtection;
   updateEmailCodeStep();
   if (schoolEmailOtp && resumeEmailSignIn && !verificationToken && !signedIn) {

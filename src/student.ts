@@ -23,7 +23,6 @@ const otpSessionSeconds = 60 * 60;
 const ceremonySeconds = 5 * 60;
 const emailCheckLimit = 10;
 const webPush = Boolean(process.env.PUSH_TABLE);
-const conciergeAddress = process.env.CONCIERGE_ADDRESS?.trim() || undefined;
 const realtimeHttpDns = process.env.REALTIME_HTTP_DNS?.trim() || undefined;
 const realtimeWsDns = process.env.REALTIME_WS_DNS?.trim() || undefined;
 const realtimeTokenSeconds = 15 * 60;
@@ -457,7 +456,7 @@ async function issueRealtimeToken(event: APIGatewayProxyEventV2) {
     if (conflict(error)) throw new RequestError(429, "Too many realtime connection requests; try again shortly");
     throw error;
   }
-  return { channel: `/inbox/${account.id}`, token, expiresAt };
+  return { httpDns: realtimeHttpDns, realtimeDns: realtimeWsDns, channel: `/inbox/${account.id}`, token, expiresAt };
 }
 
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyStructuredResultV2> {
@@ -474,8 +473,7 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
         schoolEmailOtp,
         captchaProtection: captchaProtected,
         ...(webPush ? { webPush } : {}),
-        ...(conciergeAddress ? { conciergeAddress } : {}),
-        ...(realtimeHttpDns && realtimeWsDns ? { realtime: { httpDns: realtimeHttpDns, realtimeDns: realtimeWsDns } } : {}),
+        ...(realtimeHttpDns && realtimeWsDns ? { realtimeEnabled: true } : {}),
       });
     }
     if (method !== "POST" || event.headers.origin !== origin || event.isBase64Encoded ||

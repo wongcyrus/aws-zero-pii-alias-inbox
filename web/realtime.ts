@@ -1,9 +1,6 @@
-export type RealtimeConfig = {
+export type RealtimeTokenResponse = {
   httpDns: string;
   realtimeDns: string;
-};
-
-export type RealtimeTokenResponse = {
   channel: string;
   token: string;
   expiresAt: number;
@@ -17,7 +14,7 @@ export function createRealtimeClient(params: {
   fetchToken: () => Promise<RealtimeTokenResponse>;
   onNewMail: () => void;
 }) {
-  let config: RealtimeConfig | undefined;
+  let enabled = false;
   let active = false;
   let socket: WebSocket | null = null;
   let reconnectTimer: number | undefined;
@@ -55,7 +52,7 @@ export function createRealtimeClient(params: {
   }
 
   function scheduleReconnect() {
-    if (!active || !config || document.hidden) return;
+    if (!active || !enabled || document.hidden) return;
     if (reconnectTimer !== undefined) return;
     const delay = backoffMs;
     backoffMs = Math.min(30_000, backoffMs * 2);
@@ -66,10 +63,9 @@ export function createRealtimeClient(params: {
   }
 
   async function connect() {
-    if (!active || !config || document.hidden) return;
+    if (!active || !enabled || document.hidden) return;
     closeSocket();
     const gen = ++generation;
-    const { httpDns, realtimeDns } = config;
 
     let grant: RealtimeTokenResponse;
     try {
@@ -78,13 +74,17 @@ export function createRealtimeClient(params: {
       if (generation === gen) scheduleReconnect();
       return;
     }
-    if (generation !== gen || !active || document.hidden) return;
+    if (generation !== gen || !active || !enabled || document.hidden) return;
+    if (!grant.httpDns || !grant.realtimeDns) {
+      scheduleReconnect();
+      return;
+    }
 
-    const authHeader = { host: httpDns, Authorization: grant.token };
+    const authHeader = { host: grant.httpDns, Authorization: grant.token };
     const subprotocol = `header-${base64url(JSON.stringify(authHeader))}`;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(`wss://${realtimeDns}/event/realtime`, ["aws-appsync-event-ws", subprotocol]);
+      ws = new WebSocket(`wss://${grant.realtimeDns}/event/realtime`, ["aws-appsync-event-ws", subprotocol]);
     } catch {
       scheduleReconnect();
       return;
@@ -156,14 +156,19 @@ export function createRealtimeClient(params: {
   }
 
   return {
-    configure(next: RealtimeConfig | undefined) {
-      config = next;
-      if (active && config && !document.hidden && !socket) void connect();
+    configure(next: boolean) {
+      enabled = next;
+      if (!enabled) {
+        generation++;
+        closeSocket();
+      } else if (active && !document.hidden && !socket) {
+        void connect();
+      }
     },
     start() {
       active = true;
       backoffMs = 1000;
-      if (config && !document.hidden) void connect();
+      if (enabled && !document.hidden) void connect();
     },
     stop() {
       active = false;
@@ -174,7 +179,7 @@ export function createRealtimeClient(params: {
       if (document.hidden) {
         generation++;
         closeSocket();
-      } else if (active && config) {
+      } else if (active && enabled) {
         backoffMs = 1000;
         void connect();
       }

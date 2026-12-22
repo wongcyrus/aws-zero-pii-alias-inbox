@@ -636,6 +636,12 @@ export async function processConcierge(event: SESEvent) {
     // Pre-KMS fleet-wide circuit breaker stops unallowlisted flood amplification early.
     if (!await reserveGlobalMinuteSlot(time)) return;
 
+    // Zero-PII lookup: real school email is hashed via KMS HMAC in memory only and never persisted.
+    // Perform allowlist check before reading S3 so unallowlisted senders cannot trigger S3 reads.
+    const entry = await get<Allowlisted>(state, await emailKey(candidate.fromEmail));
+    const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;
+    if (!account || account.status === "disabled" || account.mailSuppressed) return;
+
     let raw: Buffer | undefined;
     try {
       const head = await s3.send(new HeadObjectCommand(object));
@@ -646,11 +652,6 @@ export async function processConcierge(event: SESEvent) {
     } catch (error) {
       if (!missing(error)) throw error;
     }
-
-    // Zero-PII lookup: real school email is hashed via KMS HMAC in memory only and never persisted.
-    const entry = await get<Allowlisted>(state, await emailKey(candidate.fromEmail));
-    const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;
-    if (!account || account.status === "disabled" || account.mailSuppressed) return;
 
     const quota = await reserveConciergeQuota(account.id, conciergeLimits, time);
 
