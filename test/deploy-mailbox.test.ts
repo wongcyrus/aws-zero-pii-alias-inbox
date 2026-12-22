@@ -46,10 +46,13 @@ test("quick setup will not activate or accept a receipt set with unrelated rules
 const testPullLocalPart = "pull-7k4m2p";
 const testConciergeLocalPart = "ask-9q3w8n";
 
-test("pull-only setup checks the exact SES rule and omits the student and AI infrastructure", () => {
-  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", "pull-only"), /pullLocalPart is required/);
-  const config = quickstartConfig("example.edu", "ZPUBLIC", "pull-only", undefined, { pullLocalPart: testPullLocalPart });
+test("pull-only combination checks the exact SES rule and omits the student web and AI infrastructure", () => {
+  const pullOnly = { webPortal: false, emailPull: true, emailConcierge: false };
+  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", pullOnly), /pullLocalPart is required/);
+  const config = quickstartConfig("example.edu", "ZPUBLIC", pullOnly, undefined, { pullLocalPart: testPullLocalPart });
   assert.equal(config.webDomain, undefined);
+  assert.equal(config.webPortal, false);
+  assert.equal(config.emailPull, true);
   assert.equal(config.emailConcierge, false);
   const domain = config.mailDomain;
   const address = `${testPullLocalPart}@${domain}`;
@@ -77,12 +80,13 @@ test("pull-only setup checks the exact SES rule and omits the student and AI inf
   assert.deepEqual(pull.Properties.Rule.Actions.map((a: object) => Object.keys(a)), [["LambdaAction"]]);
   assert.equal(pull.Properties.Rule.Actions[0].LambdaAction.InvocationType, "RequestResponse");
   template.hasOutput("PullAddress", { Value: address });
-  template.hasOutput("DeploymentMode", { Value: "pull-only" });
+  template.hasOutput("EnabledInterfaces", { Value: "pull" });
 });
 
-test("email-only routes email pull before the separate AI concierge, without a student web stack", () => {
-  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", "email-only", undefined, { pullLocalPart: testPullLocalPart }), /conciergeLocalPart is required/);
-  const config = quickstartConfig("example.edu", "ZPUBLIC", "email-only", undefined, {
+test("pull + concierge routes email pull before the separate AI concierge, without a student web stack", () => {
+  const pullAndConcierge = { webPortal: false, emailPull: true, emailConcierge: true };
+  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", pullAndConcierge, undefined, { pullLocalPart: testPullLocalPart }), /conciergeLocalPart is required/);
+  const config = quickstartConfig("example.edu", "ZPUBLIC", pullAndConcierge, undefined, {
     pullLocalPart: testPullLocalPart,
     conciergeLocalPart: testConciergeLocalPart,
   });
@@ -102,10 +106,25 @@ test("email-only routes email pull before the separate AI concierge, without a s
   template.resourceCountIs("AWS::CloudFront::Distribution", 0);
   template.resourceCountIs("AWS::WAFv2::WebACL", 0);
   template.resourceCountIs("AWS::ApiGatewayV2::Api", 1);
+  template.hasOutput("EnabledInterfaces", { Value: "pull,concierge" });
 });
 
-test("all enables the web portal and both isolated email routes", () => {
-  const config = quickstartConfig("example.edu", "ZPUBLIC", "all", undefined, {
+test("web + pull works independently without enabling AI concierge or Bedrock", () => {
+  const config = quickstartConfig("example.edu", "ZPUBLIC", { webPortal: true, emailPull: true, emailConcierge: false }, undefined, {
+    pullLocalPart: testPullLocalPart,
+  });
+  const template = Template.fromStack(new MailboxStack(new App(), "WebPlusPull", {
+    env: { account: "111111111111", region: "us-east-1" }, config,
+  }));
+  template.resourceCountIs("AWS::CloudFront::Distribution", 1);
+  template.resourceCountIs("AWS::Bedrock::Guardrail", 0);
+  template.hasOutput("StudentUrl", { Value: "https://mailbox.example.edu" });
+  template.hasOutput("PullAddress", { Value: `${testPullLocalPart}@${config.mailDomain}` });
+  template.hasOutput("EnabledInterfaces", { Value: "web,pull" });
+});
+
+test("all three independent interfaces compose cleanly and enforce zero-fallback validation", () => {
+  const config = quickstartConfig("example.edu", "ZPUBLIC", { webPortal: true, emailPull: true, emailConcierge: true }, undefined, {
     pullLocalPart: testPullLocalPart,
     conciergeLocalPart: testConciergeLocalPart,
   });
@@ -117,6 +136,7 @@ test("all enables the web portal and both isolated email routes", () => {
   template.hasOutput("StudentUrl", { Value: "https://mailbox.example.edu" });
   template.hasOutput("PullAddress", { Value: pull });
   template.hasOutput("ConciergeAddress", { Value: helper });
+  template.hasOutput("EnabledInterfaces", { Value: "web,pull,concierge" });
   template.resourceCountIs("AWS::CloudFront::Distribution", 1);
   template.hasResourceProperties("AWS::SES::ReceiptRule", {
     After: "student-mailbox-inbound", Rule: { Name: "student-mailbox-pull", Recipients: [pull] },
@@ -138,11 +158,14 @@ test("all enables the web portal and both isolated email routes", () => {
     assert.equal(sendStmt.Condition?.Null?.["ses:Recipients"], "false");
   }
   assert.throws(() => parseConfig({ ...config, conciergeLocalPart: testPullLocalPart }), /must differ/);
-  // Rejects guessable/reserved names and missing local parts (zero fallback)
+  // Rejects guessable/reserved names, missing local parts, all-disabled, omitted booleans, and legacy deploymentMode
   for (const bad of ["helper", "myinbox", "inbox", "admin", "help", "support", "verify", "abc"]) {
     assert.throws(() => parseConfig({ ...config, pullLocalPart: bad }), /pullLocalPart is required/);
     assert.throws(() => parseConfig({ ...config, conciergeLocalPart: bad }), /conciergeLocalPart is required/);
   }
   assert.throws(() => parseConfig({ ...config, pullLocalPart: undefined }), /pullLocalPart is required/);
   assert.throws(() => parseConfig({ ...config, conciergeLocalPart: undefined }), /conciergeLocalPart is required/);
+  assert.throws(() => parseConfig({ ...config, webPortal: false, emailPull: false, emailConcierge: false }), /At least one student interface/);
+  assert.throws(() => parseConfig({ ...config, emailPull: undefined }), /must each be explicitly set/);
+  assert.throws(() => parseConfig({ ...config, deploymentMode: "both" }), /deploymentMode is no longer supported/);
 });

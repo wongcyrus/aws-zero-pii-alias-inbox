@@ -16,7 +16,7 @@ Almost every modern application—identity providers like Amazon Cognito, cloud 
 - **Zero-login AI Email Concierge (inspired by the AWS SES + Strands Agents pattern):** Inspired by the AWS Messaging & Targeting blog post [*Answer customer email with Amazon SES and Amazon Bedrock AgentCore*](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/), an opt-in conversational email assistant built with the **Strands Agents TypeScript SDK** and **Amazon Bedrock**—supporting 3 selectable `conciergeModelMode` modes: **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (`ergo`, default), **Amazon Nova 2 Lite** (`nova2`), or **`nova2-ergo-fallback`** (tries Nova 2 Lite first and automatically escalates to Ergo 1.0 whenever Nova 2 Lite cannot answer or encounters an error)—lets students email a dedicated, non-guessable assistant address (`<conciergeLocalPart>@inbox.example.edu`, required with zero default fallback) from their school inbox to retrieve per-system aliases, rotation status, or recent OTP codes—with zero web login, zero stored email addresses, and strict per-user and fleet-wide rate and token limits.
 - **Easy, lockout-free email rotation:** Administrators can rotate a user's alias for any individual system whenever needed using a two-phase dual-active grace window (or immediate emergency cutover), without touching other systems or breaking passkeys.
 
-In this post, we walk through the closed-loop privacy design, the four-plane serverless AWS architecture, the Zero-PII Strands Agents email concierge, admin-managed per-system isolation, two-phase email rotation, portal UX, encrypted offline disaster recovery, flexible deployment modes (`concierge-only`, `web-only`, or `both`), and the zero-free-tier cost profile (starting at `$1.80/month` fixed baseline in `concierge-only` mode).
+In this post, we walk through the closed-loop privacy design, the four-plane serverless AWS architecture, the Zero-PII Strands Agents email concierge, admin-managed per-system isolation, two-phase email rotation, portal UX, encrypted offline disaster recovery, three independent composable student interfaces (`webPortal`, `emailPull`, and `emailConcierge`), and the zero-free-tier cost profile (starting at `$1.80/month` fixed baseline).
 
 ---
 
@@ -233,27 +233,27 @@ Because AWS KMS HMAC keys cannot be exported from KMS hardware, including export
 
 ---
 
-## Deployment modes, required settings & testing
+## Independent student interfaces, required settings & testing
 
-You can deploy **only the Email Concierge**, **only the Web UI**, or **both** using the `deploymentMode` setting in `mailbox.config.json` (or override it directly at deploy time via `-c mode=...` / `--mode ...`). Choosing `concierge-only` completely omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, Secrets Manager, and Web Push—cutting fixed AWS baseline cost by **~80%** (from `~$9.20–$9.50/month` down to **`$1.80/month`** with zero Free Tier).
+You can enable **any combination** of the three independent student interfaces—**`webPortal`**, **`emailPull`**, and **`emailConcierge`**—in `mailbox.config.json` (or override them at deploy time via `-c webPortal=true|false -c emailPull=true|false -c emailConcierge=true|false`, or `--web`, `--pull`, `--concierge` in quick setup). Turning off `webPortal` completely omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, Secrets Manager, AppSync Events, and Web Push—cutting fixed AWS baseline cost by **~80%** (from `$11.20–$11.30/mo` through Jan 2027 down to **`$1.80–$1.90/mo`** with zero Free Tier).
 
-### Deployment modes & required settings
+### Independent interface flags & required settings
 
-| Mode | What is deployed | Required settings in `mailbox.config.json` | Optional / mode-specific settings |
+| Flag | What is deployed | Required settings when `true` | Optional settings |
 | :--- | :--- | :--- | :--- |
-| **`concierge-only`** | SES inbound + Zero-PII AI Email Concierge (Strands + Ergo 1.0 / Nova 2) + Staff IAM API + KMS + DynamoDB (**no WAF, CloudFront, ACM, Secrets Manager, or Web UI**) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`, `deploymentMode: "concierge-only"`, **`conciergeLocalPart`** (6–32 char non-guessable name, zero fallback; `webDomain` is **not required**) | `conciergeModelId` (default `us.amazon.ergo-1.0`, or `us.amazon.nova-2-lite-v1:0`), `conciergeLimits`, `manageSenderDmarc`, `activeReceiptRuleSet` |
-| **`web-only`** | Passkey / Email OTP Web Portal (CloudFront + WAF + Secrets Manager + StudentApi) + SES alias inbound + Staff IAM API (**no Bedrock / AI Concierge**) | All core settings above **plus** `webDomain` + `deploymentMode: "web-only"` | `captchaProtection`, `schoolEmailOtp`, `schoolEmailRecovery`, `webPush`, `manageSenderDmarc`, `activeReceiptRuleSet` |
-| **`both`** | Full Web Portal (showing dynamic pre-login Email Assistant card) **plus** Zero-PII AI Email Concierge | All core settings above **plus** `webDomain` + `deploymentMode: "both"` | All web settings **and** all concierge settings |
+| **`emailPull`** | Deterministic, metadata-only email retrieval (`EmailPull` + pre-KMS 60/min breaker; no S3 request staging or Bedrock) | Core settings (`zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`) **+** `pullLocalPart` (6–32 chars, non-guessable, zero fallback) | `manageSenderDmarc`, `activeReceiptRuleSet` |
+| **`emailConcierge`** | Zero-PII AI Email Concierge (Strands + Ergo 1.0 / Nova 2 + Bedrock Guardrail) | Core settings **+** `conciergeLocalPart` (6–32 chars, non-guessable, must differ from `pullLocalPart`) | `conciergeModelMode`, `conciergeModelId`, `conciergeLimits`, `conciergeGuardrail` |
+| **`webPortal`** | Passkey / Email OTP Web Portal (CloudFront + WAF + Secrets Manager + StudentApi + AppSync Events) | Core settings **+** `webDomain` | `captchaProtection`, `schoolEmailOtp`, `schoolEmailRecovery`, `webPush`, `realtimeEvents` |
 
 **AWS account & DNS prerequisites:**
-- Deploy in **`us-east-1`** (required for CloudFront ACM certificates, Amazon SES inbound receiving, and `us.amazon.nova-2-lite-v1:0` cross-region inference).
-- An existing public **Amazon Route 53 hosted zone** delegated for `zoneName` (CDK only touches `<mailDomain>` and, when Web UI is enabled, `<webDomain>`—leaving parent domain MX/web records untouched).
+- Deploy in **`us-east-1`** (required for CloudFront ACM certificates, Amazon SES inbound receiving, and cross-region Bedrock inference).
+- An existing public **Amazon Route 53 hosted zone** delegated for `zoneName` (CDK only touches `<mailDomain>` and, when `webPortal: true`, `<webDomain>`—leaving parent domain MX/web records untouched).
 - **Amazon SES production sending access** in `us-east-1` (sandbox restricts outbound replies/invitations to manually verified recipients).
-- For `concierge-only` / `both`: **Amazon Bedrock** access in `us-east-1` for `us.amazon.nova-2-lite-v1:0` (Amazon Nova models work serverless out of the box without Marketplace subscriptions) and institutional `schoolDomains` with valid **SPF** records (`DMARC p=none` / `GRAY` is fully supported).
+- When `emailConcierge: true`: **Amazon Bedrock** access in `us-east-1` for `us.amazon.ergo-1.0` or `us.amazon.nova-2-lite-v1:0` and institutional `schoolDomains` with valid **SPF** records (`DMARC p=none` / `GRAY` is fully supported).
 
 ### Local validation & deployment commands
 
-Clone the repository from [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox) and validate TypeScript types, all 47 unit/concierge/security/multi-system/deployment-mode/DR/CDK tests, CDK synthesis, and the full headless Chrome E2E suite (virtual WebAuthn authenticator + in-memory AWS mocks) locally without touching AWS:
+Clone the repository from [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox) and validate TypeScript types, all 64 unit/concierge/security/multi-system/interface-combination/DR/CDK tests, CDK synthesis, and the full headless Chrome E2E suite (virtual WebAuthn authenticator + in-memory AWS mocks) locally without touching AWS:
 
 ```sh
 git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git
@@ -263,15 +263,16 @@ npm run typecheck
 npm test
 npm run test:browser
 CDK_DEFAULT_ACCOUNT=111111111111 npm run synth -- -c config=mailbox.config.example.json --quiet
-CDK_DEFAULT_ACCOUNT=111111111111 npm run synth -- -c config=mailbox.config.example.json -c mode=concierge-only --quiet
 ```
 
-Example `mailbox.config.json` snippet for `concierge-only` or `both`:
+Example `mailbox.config.json` snippet enabling all three independent interfaces:
 
 ```json
 {
-  "deploymentMode": "both",
+  "webPortal": true,
+  "emailPull": true,
   "emailConcierge": true,
+  "pullLocalPart": "pull-7k4m2p",
   "conciergeLocalPart": "ask-9q3w8n",
   "conciergeModelMode": "ergo",
   "conciergeLimits": {
@@ -288,15 +289,15 @@ Example `mailbox.config.json` snippet for `concierge-only` or `both`:
 }
 ```
 
-Deploy in any mode (quick setup or advanced CDK):
+Deploy any combination of interfaces (quick setup or advanced CDK):
 
 ```sh
-# Quick setup: choose concierge-only (~$1.90/mo fixed), web-only, or both (non-guessable local part required)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only --concierge-local-part ask-9q3w8n
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both
+# Quick setup: combine --web, --pull, and/or --concierge freely (non-guessable local parts required)
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --concierge --concierge-local-part ask-9q3w8n
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
-# Or advanced CDK deploy with CLI mode override (-c mode=concierge-only | web-only | both)
-npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=concierge-only
+# Or advanced CDK deploy with independent boolean overrides
+npx cdk deploy StudentMailbox -c config=mailbox.config.json -c webPortal=false -c emailPull=false -c emailConcierge=true
 
 # Provision users into separate systems and send paced 7-day invitations
 npm run import-allowlist -- students.csv 'ALLOWLIST_ENDPOINT' --system github --invite
@@ -316,7 +317,7 @@ npm run export-allowlist -- students.csv 'ALLOWLIST_EXPORT_ENDPOINT' github-map.
 
 Because the AWS Free Tier expires after 12 months or is shared across AWS Organizations accounts, **every number below assumes zero Free Tier** using standard `us-east-1` pay-as-you-go list prices (including CloudWatch Alarms and Logs). Pilot workload: `100,000` web requests/month (when Web UI is enabled), `1,000` inbound + `1,000` outbound verification emails/month, and `500` AI Email Concierge conversations/month on **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`: `1,773` measured tokens/exchange → `$1.21/month`; or `$0.82/month` on **Amazon Nova 2 Lite**):
 
-| AWS service (Zero Free Tier) | `concierge-only` | `web-only` | `both` |
+| AWS service (Zero Free Tier) | `emailConcierge` alone | `webPortal` alone | `webPortal` + `emailConcierge` |
 | :--- | ---: | ---: | ---: |
 | **AWS WAF** (WebACL + rules `$7.00` / `$7.30` from Feb 2027 + request usage) | $0.00 | $7.06–$7.76 | $7.06–$7.76 |
 | **AWS Secrets Manager** (`StudentEdgeProof` origin-proof secret; `+$0.40` if Web Push enabled) | $0.00 | $0.40 | $0.40 |
@@ -346,4 +347,4 @@ Because the AWS Free Tier expires after 12 months or is shared across AWS Organi
 
 ## Conclusion
 
-By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, flexible deployment modes (`concierge-only` from `$1.80/month` fixed baseline with zero Free Tier, `web-only`, or `both`), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (with optional **Amazon Nova 2 Lite** and automatic **`nova2-ergo-fallback`** capability escalation), **AWS Zero-PII Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.
+By combining Amazon SES pre-staging admission Lambdas, KMS HMAC pseudonymization, admin-managed per-system aliases with two-phase rotation, IAM-scoped exports, encrypted offline DR, three independent composable student interfaces (`webPortal`, `emailPull`, and `emailConcierge` starting from `$1.80/month` fixed baseline with zero Free Tier), and an opt-in **Zero-PII AI Email Concierge** powered by **Strands Agents** and **[Amazon Ergo 1.0](https://aws.amazon.com/products/ergo/)** (with optional **Amazon Nova 2 Lite** and automatic **`nova2-ergo-fallback`** capability escalation), **AWS Zero-PII Alias Inbox** gives organizations a practical privacy shield for verification emails—without storing raw email addresses, operating a mail server, or forcing users into yet another login.

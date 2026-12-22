@@ -6,9 +6,9 @@ Almost every application we use—Amazon Cognito user pools, cloud labs, learnin
 
 - **Separate identity per service:** A connected app receives an admin-assigned, random five-word alias instead of the student's real email address.
 - **No raw address in the roster database:** DynamoDB stores an **AWS KMS HMAC-256** digest (`WL#v1#<hmac>`) for lookup. It is pseudonymous, not anonymous. SES and the school mail system still handle real addresses, and staff should protect their local roster and mapping files.
-- **15-minute retrieval window:** The app stops serving a message after expiry, even if physical deletion runs later. In `pull-only`, new records retain extracted verification fields and routing metadata rather than the subject and body.
+- **15-minute retrieval window:** The app stops serving a message after expiry, even if physical deletion runs later. When `emailPull` is enabled without `webPortal` or `emailConcierge`, new records retain extracted verification fields and routing metadata rather than the subject and body.
 - **Lockout-free two-phase rotation:** Rotate any user's alias for a single system with a dual-active grace window without touching other systems or breaking passkeys.
-- **Choose the interface:** Use `pull-only` for retrieval, `email-only` for retrieval plus a separate AI helper, or `web-only` for a browser portal. `concierge-only`, `both`, and `all` (web portal + email pull + AI helper) remain available. Both service email local parts must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks, and can be rotated anytime with a single config edit and `cdk deploy`.
+- **Three independent, composable student interfaces:** Toggle `webPortal`, `emailPull`, and `emailConcierge` independently in any combination (one, two, or all three—no rigid `-only` or `both` presets). Both service email local parts must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks, and can be rotated anytime with a single config edit and `cdk deploy`.
 
 ---
 
@@ -53,11 +53,11 @@ Changing an email on a real external site often sends a 2FA code to the **old** 
 
 ## Serverless AWS architecture overview
 
-All modes share staff administration and verification-mail processing. AWS CDK deploys only the student interfaces selected for `us-east-1`. The diagram shows all three student interfaces, which can be enabled individually, paired in `email-only` or `both`, or combined together in `all`.
+All deployments share staff administration and verification-mail processing. AWS CDK deploys only the independent student interfaces you enable (`webPortal`, `emailPull`, `emailConcierge`) in `us-east-1`. The diagram shows all three student interfaces, which can be enabled in any combination (any single interface, any pair, or all three).
 
 **Insert image 2 here using the Builder Center editor.**
 
-1. **Public Web & Auth Plane (`web-only` / `both` / `all`):**
+1. **Public Web & Auth Plane (`webPortal: true`):**
    - **Route 53 + ACM + CloudFront + S3 (OAC):** Serves a vanilla HTML/TypeScript/CSS portal with strict CSP (`default-src 'self'`), HSTS, and `no-referrer`.
    - **Optional AWS WAF:** With CAPTCHA protection enabled, WAF protects sign-in and recovery routes and rate-limits `/api/*`.
    - **Runtime origin-proof:** CloudFront attaches an `x-mailbox-origin-proof` header stored in **AWS Secrets Manager**; `StudentApi` verifies it with constant-time comparison to block direct API Gateway bypasses.
@@ -66,12 +66,12 @@ All modes share staff administration and verification-mail processing. AWS CDK d
    - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in memory via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
 3. **Closed-Loop Alias Inbound & 15-Minute Expiry Plane:**
    - **Amazon SES** enforces TLS + spam/virus scanning and runs `MailAdmission` synchronously (`RequestResponse`) **before** staging bytes in S3—rejecting duplicate-`From` smuggling, DMARC/spam/virus failures, inactive aliases, or mismatched senders.
-   - `MailProcessor` parses staged mail to extract verification codes and approved links, then deletes the raw S3 object on normal completion. `pull-only` omits message text from new records; other modes can retain a subject and bounded plain-text body. Web deployments can signal a new arrival via **AWS AppSync Events** or optional **Web Push**, without including the message in the notification.
+   - `MailProcessor` parses staged mail to extract verification codes and approved links, then deletes the raw S3 object on normal completion. When `emailPull` is enabled without `webPortal` or `emailConcierge`, new records omit subject and body text; when `webPortal` or `emailConcierge` is enabled, a subject and bounded plain-text body are kept. When `webPortal: true`, arrivals can signal the browser via **AWS AppSync Events** or optional **Web Push**, without including message contents in the notification.
    - **Amazon EventBridge** runs `Cleanup` every 5 minutes to purge expired messages and orphaned S3 objects.
-4. **Deterministic Email Retrieval (`pull-only` / `email-only` / `all`):**
+4. **Deterministic Email Retrieval (`emailPull: true`):**
    - A dedicated SES receipt rule passes metadata to `EmailPull` (guarded by a pre-KMS 60/min fleet circuit breaker). There is no request-body staging, model invocation, or student website. The configured non-guessable `PullAddress` (`<pullLocalPart>@<mailDomain>`, required with zero fallback) returns active aliases and up to ten unexpired codes or approved links.
-5. **AI Email Concierge (`email-only` / `concierge-only` / `both` / `all`):**
-   - A distinct SES receipt rule routes the configured non-guessable `ConciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, required with zero fallback) to the concierge for supported questions. In `email-only` or `all`, the pull and concierge addresses must differ and use separate processing paths on the same account and alias data. See [Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents).
+5. **AI Email Concierge (`emailConcierge: true`):**
+   - A distinct SES receipt rule routes the configured non-guessable `ConciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, required with zero fallback) to the concierge for supported questions. When both `emailPull` and `emailConcierge` are enabled, their local parts must differ and their processing paths stay completely isolated on top of the same account and alias data. See [Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents).
 
 ### Student workflow without a web portal
 
@@ -138,10 +138,11 @@ Quick setup requires a delegated public Route 53 hosted zone. Use SES production
 <SimpleTab name="Quick Setup CLI">
 
 ```bash
-# Choose one student interface configuration (explicit non-guessable local parts required; zero defaults)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only --pull-local-part pull-7k4m2p
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode web-only
+# Combine any of the 3 independent interfaces (--web, --pull, --concierge; zero defaults)
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --pull-local-part pull-7k4m2p
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 ```
 
 </SimpleTab>
@@ -149,29 +150,30 @@ AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode web-only
 <SimpleTab name="Advanced CDK Deploy">
 
 ```bash
-# Use your existing private config, or prepare one as described in the README
+# Use your existing private config, or override interface booleans directly
 npm run build
-npx cdk diff -c config=mailbox.config.json -c mode=pull-only
-npx cdk deploy -c config=mailbox.config.json -c mode=pull-only
+npx cdk diff -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=false
+npx cdk deploy -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=false
 ```
 
 </SimpleTab>
 
 </SimpleTabs>
 
-Switching an existing web deployment to an email mode removes the student site and push registrations but retains accounts, aliases, and the staff API. Confirm the active SES rule set and check the real mail path before switching students over. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#email-only-pull).
+Disabling `webPortal` on an existing deployment removes the student site and push registrations while retaining accounts, aliases, and the staff API. Confirm the active SES rule set and check the real mail path before switching students over. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#deterministic-email-pull-emailpull-true).
 
-| Mode | Illustrative fixed monthly baseline | Trade-off |
+| Enabled interface(s) | Illustrative fixed monthly baseline | Trade-off |
 | - | - | - |
-| **`pull-only`** | **$1.80** | No student web endpoint or model; replies remain in school mail under its retention policy. |
-| **`email-only`** | **$1.90** | Adds a separate AI concierge with temporary raw-request staging and model risk; email pull still bypasses AI. |
-| **`web-only`** | **$11.20 through January 2027; ≈$9.50 from February 2027** | Passkey viewing avoids creating a retrieval reply, but requires a public student web surface. |
+| **`emailPull`** *(core + pull)* | **$1.80** | No student web endpoint or model; replies remain in school mail under its retention policy. |
+| **`emailConcierge`** *(or `emailPull` + `emailConcierge`)* | **$1.90** | Adds an isolated AI concierge with temporary raw-request staging and model risk; `emailPull` still bypasses AI. |
+| **`webPortal`** *(or `webPortal` + `emailPull`)* | **$11.20 through January 2027; ≈$9.50 from February 2027** | Passkey viewing avoids creating a retrieval reply, but requires a public student web surface. |
+| **`webPortal` + `emailConcierge`** *(with or without `emailPull`)* | **$11.30 through January 2027; ≈$9.60 from February 2027** | Full web + AI concierge (plus optional zero-fixed-cost `emailPull`). |
 
-Estimates assume `us-east-1`, one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. Usage and storage are extra. The [cost guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) also covers `concierge-only` (AI concierge only), `both` (web plus concierge), and `all` (web, email pull, and AI concierge—same fixed baseline as `both`: `$11.30` through January 2027 and `≈$9.60` from February 2027).
+Estimates assume `us-east-1`, one billed hosted zone, no Free Tier, and WAF enabled and Web Push off when `webPortal: true`. Usage and storage are extra. See the [cost guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) for the exact composable breakdown.
 
 ---
 
 ## Next: Part 2 & Part 3
 
-- **[Part 2: Hands-On with Amazon Ergo 1.0 — AI Email Concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents):** Covers the optional AI concierge, account-scoped Strands tools, Bedrock Guardrails, and why its non-guessable address stays separate from deterministic email pull.
-- **[Part 3: An Email Inbox You Only Use When You Need It](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it):** Deep dive into deterministic, metadata-only email-pull retrieval and how to choose between `pull-only`, `email-only`, `web-only`, and `all`.
+- **[Part 2: Hands-On with Amazon Ergo 1.0 — AI Email Concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents):** Covers the optional `emailConcierge` interface, account-scoped Strands tools, Bedrock Guardrails, and why its non-guessable address stays separate from `emailPull`.
+- **[Part 3: An Email Inbox You Only Use When You Need It](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it):** Deep dive into deterministic, metadata-only `emailPull` retrieval and how to compose `webPortal`, `emailPull`, and `emailConcierge` for your security and budget goals.

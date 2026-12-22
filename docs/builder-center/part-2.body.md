@@ -2,7 +2,7 @@
 
 In [Part 1](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with a 15-minute retrieval window and two-phase rotation.
 
-Students don't need an AI assistant just to get a code. In `email-only`, they send a blank message to the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) to retrieve their aliases and recent codes or approved links. They email a separate configured non-guessable concierge address (`<conciergeLocalPart>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires a web portal, neither uses a guessable default like `myinbox@` or `helper@` (zero fallbacks in config or Lambda runtime), and verification mail is never automatically forwarded.
+Students don't need an AI assistant just to get a code. When both `emailPull` and `emailConcierge` are enabled, they send a blank message to the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) to retrieve their aliases and recent codes or approved links, and email a separate configured non-guessable concierge address (`<conciergeLocalPart>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires `webPortal: true`, neither uses a guessable default like `myinbox@` or `helper@` (zero fallbacks in config or Lambda runtime), and verification mail is never automatically forwarded.
 
 The addresses share the same roster and alias data, not the same handler. The pull route reads SES metadata only, requires a DMARC `PASS`, enforces a pre-KMS 60/min fleet circuit breaker, and never stages the request body or calls Bedrock. The concierge has its own SES admission and Lambda processor; it briefly stages raw mail so it can read the question. The concierge can also answer verification questions through account-scoped tools, but routine retrieval need not take that path.
 
@@ -44,7 +44,7 @@ Here is a real threaded reply from the live **Amazon Ergo 1.0** concierge in Out
 The reference AWS blog shows how Amazon SES and Strands Agents turn email itself into a conversational interface for persistent customer-support workflows backed by Bedrock AgentCore. For an anonymous verification gateway, however, we have two opposite requirements:
 
 1. **No raw address in the roster or persistent chat history:** The roster lookup uses a keyed HMAC, which is pseudonymous, not anonymous. The helper's temporary S3 object contains raw mail. Sender-address scrubbing reduces what the model sees but is not general PII redaction. SES and the school mailbox still handle real addresses and delivered replies.
-2. **Keep routine retrieval off the model path:** `email-only` omits the student portal and WAF while keeping deterministic email pull available even if the concierge is throttled or Bedrock is unavailable. Concierge limits bound request and token usage; they aren't an AWS spending cap.
+2. **Keep routine retrieval off the model path:** With `webPortal: false`, `emailPull: true`, and `emailConcierge: true`, the student portal and WAF are omitted while keeping deterministic email pull available even if the concierge is throttled or Bedrock is unavailable. Concierge limits bound request and token usage; they aren't an AWS spending cap.
 
 **Insert image 2 here using the Builder Center editor.**
 
@@ -121,13 +121,13 @@ Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every r
 
 ---
 
-## Deploying the concierge alongside deterministic email pull
+## Composing the three independent student interfaces
 
-Set `deploymentMode` to `email-only` for both email addresses without the student web stack or WAF. Use `concierge-only` for just the AI concierge, `both` for the web portal plus the concierge (no pull route), or `all` to enable the web portal, email pull, and AI concierge together. If students don't need the assistant, choose `pull-only` for deterministic retrieval without Bedrock or `web-only` for passkey-based viewing.
+`webPortal`, `emailPull`, and `emailConcierge` are **three independent boolean flags** in `mailbox.config.json`—enable any single interface, any pair (including `webPortal + emailPull` without Bedrock), or all three together on the same shared accounts and aliases.
 
-To prevent predictable-address spam and eliminate insecure default fallbacks, CDK **requires** explicit non-guessable 6–32 character `pullLocalPart` and `conciergeLocalPart` values whenever those channels are enabled (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, or `verify`), and you can rotate either address anytime by updating `mailbox.config.json` and running `cdk deploy`.
+To prevent predictable-address spam and eliminate insecure default fallbacks, CDK **requires** explicit non-guessable 6–32 character `pullLocalPart` and `conciergeLocalPart` values whenever those flags are `true` (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, or `verify`), and you can rotate either address anytime by updating `mailbox.config.json` and running `cdk deploy`.
 
-For a new installation, the examples below use quick setup. For an existing stack, keep its private config and review `npx cdk diff -c config=mailbox.config.json -c mode=email-only` before deploying. Verify both SES routes with an approved school mailbox: email pull requires stricter sender checks than the concierge, so a working concierge reply does not prove the retrieval address will work. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#email-only-pull).
+For a new installation, the examples below use quick setup (`--web`, `--pull`, `--concierge` in any combination). For an existing stack, keep its private config and review `npx cdk diff -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=true` before deploying. Verify both SES routes with an approved school mailbox: `emailPull` requires stricter sender checks than `emailConcierge`, so a working concierge reply does not prove the retrieval address will work. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#deterministic-email-pull-emailpull-true).
 
 Choose a concierge model via `conciergeModelMode` in `mailbox.config.json` (or `-c modelMode=...` / `--model-mode ...`):
 
@@ -136,13 +136,14 @@ Choose a concierge model via `conciergeModelMode` in `mailbox.config.json` (or `
 <SimpleTab name="Amazon Ergo 1.0 (Default)">
 
 ```bash
-# Quick setup with explicit non-guessable retrieval and concierge addresses (zero defaults)
+# Quick setup with independent --pull and --concierge flags (zero default addresses)
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
-  --mode email-only --model-mode ergo \
+  --pull --concierge --model-mode ergo \
   --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
-# Or deploy an existing config with CDK
-npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -c modelMode=ergo
+# Or deploy an existing config with CDK boolean overrides
+npx cdk deploy StudentMailbox -c config=mailbox.config.json \
+  -c webPortal=false -c emailPull=true -c emailConcierge=true -c modelMode=ergo
 ```
 
 - Uses `us.amazon.ergo-1.0` (`$1.00 / 1M` input, `$3.00 / 1M` output) with native Zero Data Retention & Zero Operator Access.
@@ -154,11 +155,12 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 ```bash
 # Lowest input token cost
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
-  --mode email-only --model-mode nova2 \
+  --pull --concierge --model-mode nova2 \
   --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
 # Or with CDK
-npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -c modelMode=nova2
+npx cdk deploy StudentMailbox -c config=mailbox.config.json \
+  -c webPortal=false -c emailPull=true -c emailConcierge=true -c modelMode=nova2
 ```
 
 - Uses `us.amazon.nova-2-lite-v1:0` (`$0.33 / 1M` input, `$2.75 / 1M` output).
@@ -170,11 +172,12 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 ```bash
 # Try Nova 2 Lite first; escalate to Amazon Ergo 1.0 when Nova 2 cannot answer or errors
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
-  --mode email-only --model-mode nova2-ergo-fallback \
+  --pull --concierge --model-mode nova2-ergo-fallback \
   --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 
 # Or with CDK
-npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -c modelMode=nova2-ergo-fallback
+npx cdk deploy StudentMailbox -c config=mailbox.config.json \
+  -c webPortal=false -c emailPull=true -c emailConcierge=true -c modelMode=nova2-ergo-fallback
 ```
 
 - Tries `us.amazon.nova-2-lite-v1:0` first, automatically escalates to `us.amazon.ergo-1.0` on `escalate_to_advanced_model`, `modelCannotAnswer()`, `maxTokens`/`limitTurns`, tool error, or API error (never on Guardrail or scope refusals), then falls back to the `$0` deterministic summary if both fail.
@@ -183,15 +186,16 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 
 </SimpleTabs>
 
-| Mode | Student interfaces | Illustrative fixed monthly baseline |
+| Enabled interface(s) | Student interfaces | Illustrative fixed monthly baseline |
 | - | - | - |
-| `pull-only` | Email pull (`<pullLocalPart>@`) | **$1.80** |
-| `email-only` | Email pull + AI concierge | **$1.90** |
-| `web-only` | Portal | **$11.20 through January 2027; ≈$9.50 from February 2027** |
+| **`emailPull`** *(core + pull)* | Email pull (`<pullLocalPart>@`) | **$1.80** |
+| **`emailConcierge`** *(with or without `emailPull`)* | AI concierge (+ optional email pull) | **$1.90** |
+| **`webPortal`** *(with or without `emailPull`)* | Web portal (+ optional email pull) | **$11.20 through January 2027; ≈$9.50 from February 2027** |
+| **`webPortal` + `emailConcierge`** *(with or without `emailPull`)* | Web portal + AI concierge (+ optional email pull) | **$11.30 through January 2027; ≈$9.60 from February 2027** |
 
-These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. SES, compute, storage, and concierge model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all concierge turns and fallbacks; email pull uses none. See the [cost and security guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) for rate assumptions and the `concierge-only`, `both`, and `all` variants.
+These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off when `webPortal: true`. SES, compute, storage, and concierge model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all concierge turns and fallbacks; `emailPull` uses none. See the [cost and security guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) for the full composable rate breakdown.
 
-The two email paths share a residual risk: anyone with access to the student's school inbox may see delivered replies, even after the app stops serving the original message. For a deployment that must avoid creating mail copies of retrieved codes, consider `web-only` with passkeys. [Part 3](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) walks through that choice.
+The two email paths share a residual risk: anyone with access to the student's school inbox may see delivered replies, even after the app stops serving the original message. For a deployment that must avoid creating mail copies of retrieved codes, enable `webPortal: true` with passkeys and keep `emailPull` and `emailConcierge` disabled. [Part 3](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) walks through that choice.
 
 ---
 

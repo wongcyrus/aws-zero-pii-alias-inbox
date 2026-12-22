@@ -3,7 +3,7 @@ import { resolveNs } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { deploymentModes, featuresForMode, isDeploymentMode, parseConfig, type DeploymentMode } from "../infra/mailbox-stack.js";
+import { enabledInterfaces, parseConfig, type StudentInterfaces } from "../infra/mailbox-stack.js";
 import { isConciergeModelMode, isServiceLocalPart, type ConciergeModelMode } from "../src/concierge-policy.js";
 
 const region = "us-east-1";
@@ -34,23 +34,24 @@ export type QuickstartAddressOptions = {
 export function quickstartConfig(
   domain: string,
   zoneId: string,
-  mode: DeploymentMode = "web-only",
+  interfaces: StudentInterfaces = { webPortal: true, emailPull: false, emailConcierge: false },
   modelMode?: ConciergeModelMode,
   addresses?: QuickstartAddressOptions,
 ) {
   const mailDomain = `inbox.${domain}`;
-  const { webPortal, emailConcierge, emailPull } = featuresForMode(mode);
+  const { webPortal, emailPull, emailConcierge } = interfaces;
   return parseConfig({
     zoneId,
     zoneName: domain,
-    deploymentMode: mode,
+    webPortal,
+    emailPull,
+    emailConcierge,
     ...(webPortal ? { webDomain: `mailbox.${domain}` } : {}),
     mailDomain,
     schoolDomains: [domain],
     senders: [{ domain: mailDomain, label: "Alias Inbox test", codeLength: 6, linkHosts: [], linkPathPrefixes: [] }],
     captchaProtection: webPortal,
     manageSenderDmarc: true,
-    emailConcierge,
     ...(emailPull && addresses?.pullLocalPart ? { pullLocalPart: addresses.pullLocalPart } : {}),
     ...(emailConcierge && addresses?.conciergeLocalPart ? { conciergeLocalPart: addresses.conciergeLocalPart } : {}),
     ...(modelMode ? { conciergeModelMode: modelMode } : {}),
@@ -90,7 +91,7 @@ function describeStack(name: string) {
 
 async function deploy(
   domain: string,
-  mode: DeploymentMode = "web-only",
+  interfaces: StudentInterfaces,
   modelMode?: ConciergeModelMode,
   addresses?: QuickstartAddressOptions,
 ) {
@@ -98,8 +99,8 @@ async function deploy(
   if (!/^\d{12}$/.test(account)) throw new Error("AWS did not return a valid account ID.");
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
-  const config = quickstartConfig(domain, zoneId, mode, modelMode, addresses);
-  const pullAddress = featuresForMode(config.deploymentMode).emailPull && config.pullLocalPart
+  const config = quickstartConfig(domain, zoneId, interfaces, modelMode, addresses);
+  const pullAddress = config.emailPull && config.pullLocalPart
     ? `${config.pullLocalPart}@${config.mailDomain}` : undefined;
   const conciergeAddress = config.emailConcierge && config.conciergeLocalPart
     ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
@@ -119,9 +120,9 @@ async function deploy(
   const describeRules = () => aws<ReceiptRules>("ses", "describe-receipt-rule-set", "--rule-set-name", ruleSet);
   if (prior) {
     const url = prior.Outputs?.find(({ OutputKey }) => OutputKey === "StudentUrl")?.OutputValue;
-    const deployedMode = prior.Outputs?.find(({ OutputKey }) => OutputKey === "DeploymentMode")?.OutputValue;
+    const deployedInterfaces = prior.Outputs?.find(({ OutputKey }) => OutputKey === "EnabledInterfaces")?.OutputValue;
     const expectedUrl = config.webPortal && config.webDomain ? `https://${config.webDomain}` : undefined;
-    if (url !== expectedUrl || (deployedMode && deployedMode !== config.deploymentMode) || !saved) {
+    if (url !== expectedUrl || (deployedInterfaces && deployedInterfaces !== enabledInterfaces(config)) || !saved) {
       throw new Error("An existing stack is not managed by this quick setup. Use its original deployment configuration.");
     }
   } else {
@@ -167,26 +168,26 @@ async function deploy(
   assertReceiptSet(active(), config.mailDomain, true, conciergeAddress, pullAddress);
   const targetSummary = [config.webPortal && config.webDomain ? `https://${config.webDomain}` : undefined,
     pullAddress, conciergeAddress].filter(Boolean).join(" and ");
-  console.log(`Deployed (${config.deploymentMode}) ${targetSummary} and verified the dedicated SES receipt rule set is active.`);
+  console.log(`Deployed (${enabledInterfaces(config)}) ${targetSummary} and verified the dedicated SES receipt rule set is active.`);
   console.log("Wait for SES DKIM and DNS propagation before testing mail. Production sending access is subject to AWS approval.");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  let mode: DeploymentMode = "web-only";
+  let webPortal = false;
+  let emailPull = false;
+  let emailConcierge = false;
   let modelMode: ConciergeModelMode | undefined;
   let pullLocalPart: string | undefined;
   let conciergeLocalPart: string | undefined;
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--mode") {
-      const value = args[++i];
-      if (!isDeploymentMode(value)) {
-        console.error(`Invalid --mode value. Use: ${deploymentModes}`);
-        process.exitCode = 1;
-        process.exit();
-      }
-      mode = value;
+    if (args[i] === "--web") {
+      webPortal = true;
+    } else if (args[i] === "--pull") {
+      emailPull = true;
+    } else if (args[i] === "--concierge") {
+      emailConcierge = true;
     } else if (args[i] === "--model-mode") {
       const value = args[++i];
       if (!isConciergeModelMode(value)) {
@@ -211,19 +212,24 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.exit();
       }
       conciergeLocalPart = value;
+    } else if (args[i] === "--mode") {
+      console.error("--mode is no longer supported. Enable any combination of independent interfaces: --web, --pull, --concierge");
+      process.exitCode = 1;
+      process.exit();
     } else {
       positional.push(args[i]);
     }
   }
   const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
-  if (positional.length !== 1 || !domain) {
-    console.error(`Usage: npm run deploy:mailbox -- example.edu [--mode ${deploymentModes}] [--model-mode nova2|ergo|nova2-ergo-fallback] [--pull-local-part <name>] [--concierge-local-part <name>]`);
+  if (positional.length !== 1 || !domain || (!webPortal && !emailPull && !emailConcierge)) {
+    console.error("Usage: npm run deploy:mailbox -- example.edu [--web] [--pull --pull-local-part <name>] [--concierge --concierge-local-part <name> [--model-mode nova2|ergo|nova2-ergo-fallback]]");
     process.exitCode = 1;
   } else {
     try {
+      const interfaces: StudentInterfaces = { webPortal, emailPull, emailConcierge };
       const addresses = { pullLocalPart, conciergeLocalPart };
-      quickstartConfig(domain, "ZEXAMPLE", mode, modelMode, addresses);
-      await deploy(domain, mode, modelMode, addresses);
+      quickstartConfig(domain, "ZEXAMPLE", interfaces, modelMode, addresses);
+      await deploy(domain, interfaces, modelMode, addresses);
     } catch (error) {
       console.error(error instanceof Error && !("stderr" in error) && !("status" in error)
         ? error.message : "Deployment command failed. Check your AWS credentials, permissions, and the CDK terminal output.");

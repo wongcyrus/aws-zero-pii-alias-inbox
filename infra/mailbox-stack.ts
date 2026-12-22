@@ -32,29 +32,23 @@ import {
 import { edgeOriginHeader } from "../src/edge-origin.js";
 import { captchaPagePath, mailboxWebAcl } from "./web-protection.js";
 
-const deploymentFeatures = {
-  both: { webPortal: true, emailConcierge: true, emailPull: false },
-  "web-only": { webPortal: true, emailConcierge: false, emailPull: false },
-  "concierge-only": { webPortal: false, emailConcierge: true, emailPull: false },
-  "pull-only": { webPortal: false, emailConcierge: false, emailPull: true },
-  "email-only": { webPortal: false, emailConcierge: true, emailPull: true },
-  all: { webPortal: true, emailConcierge: true, emailPull: true },
+export type StudentInterfaces = {
+  webPortal: boolean;
+  emailPull: boolean;
+  emailConcierge: boolean;
 };
-export type DeploymentMode = keyof typeof deploymentFeatures;
-export const deploymentModes = Object.keys(deploymentFeatures).join(" | ");
 
-export function isDeploymentMode(value: unknown): value is DeploymentMode {
-  return typeof value === "string" && Object.hasOwn(deploymentFeatures, value);
-}
-
-export function featuresForMode(mode: DeploymentMode) {
-  return deploymentFeatures[mode];
+export function enabledInterfaces(c: StudentInterfaces): string {
+  return [
+    ...(c.webPortal ? ["web"] : []),
+    ...(c.emailPull ? ["pull"] : []),
+    ...(c.emailConcierge ? ["concierge"] : []),
+  ].join(",");
 }
 
 export type MailboxConfig = {
   zoneId: string;
   zoneName: string;
-  deploymentMode: DeploymentMode;
   webPortal: boolean;
   webDomain?: string;
   mailDomain: string;
@@ -69,6 +63,7 @@ export type MailboxConfig = {
   manageSenderDmarc: boolean;
   webPush: boolean;
   realtimeEvents: boolean;
+  emailPull: boolean;
   emailConcierge: boolean;
   pullLocalPart?: string;
   conciergeLocalPart?: string;
@@ -81,37 +76,31 @@ export type MailboxConfig = {
   conciergeLimits: ConciergeLimits;
 };
 
-export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOverride?: unknown): MailboxConfig {
+export function parseConfig(
+  value: unknown,
+  interfaceOverrides?: Partial<StudentInterfaces>,
+  modelModeOverride?: unknown,
+): MailboxConfig {
   if (!value || typeof value !== "object") throw new Error("Expected mailbox configuration object");
-  const c = value as Partial<MailboxConfig>;
-  if (modeOverride !== undefined && !isDeploymentMode(modeOverride)) {
-    throw new Error(`Invalid deployment mode; expected ${deploymentModes}`);
+  const c = value as Partial<MailboxConfig> & { deploymentMode?: unknown };
+  if (c.deploymentMode !== undefined) {
+    throw new Error("deploymentMode is no longer supported; set webPortal, emailPull, and emailConcierge independently");
   }
   if (modelModeOverride !== undefined && !isConciergeModelMode(modelModeOverride)) {
     throw new Error("Invalid concierge model mode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
   }
-  if (c.deploymentMode !== undefined && !isDeploymentMode(c.deploymentMode)) {
-    throw new Error(`Invalid deploymentMode; expected ${deploymentModes}`);
-  }
   if (c.conciergeModelMode !== undefined && !isConciergeModelMode(c.conciergeModelMode)) {
     throw new Error("Invalid conciergeModelMode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
   }
-  if (c.emailConcierge !== undefined && typeof c.emailConcierge !== "boolean") {
-    throw new Error("Invalid emailConcierge setting");
+  const webPortal = interfaceOverrides?.webPortal ?? c.webPortal;
+  const emailPull = interfaceOverrides?.emailPull ?? c.emailPull;
+  const emailConcierge = interfaceOverrides?.emailConcierge ?? c.emailConcierge;
+  if (typeof webPortal !== "boolean" || typeof emailPull !== "boolean" || typeof emailConcierge !== "boolean") {
+    throw new Error("webPortal, emailPull, and emailConcierge must each be explicitly set to true or false");
   }
-  if (modeOverride === undefined && c.deploymentMode !== undefined && c.emailConcierge !== undefined) {
-    const expectsConcierge = featuresForMode(c.deploymentMode).emailConcierge;
-    if (!expectsConcierge && c.emailConcierge) {
-      throw new Error(`deploymentMode '${c.deploymentMode}' cannot be combined with emailConcierge: true`);
-    }
-    if (expectsConcierge && !c.emailConcierge) {
-      throw new Error(`deploymentMode '${c.deploymentMode}' requires emailConcierge to be enabled`);
-    }
+  if (!webPortal && !emailPull && !emailConcierge) {
+    throw new Error("At least one student interface must be enabled (webPortal, emailPull, or emailConcierge)");
   }
-  const deploymentMode: DeploymentMode = modeOverride
-    ?? c.deploymentMode
-    ?? ((c.emailConcierge ?? false) ? "both" : "web-only");
-  const { webPortal, emailConcierge, emailPull } = featuresForMode(deploymentMode);
   if (emailPull && !isServiceLocalPart(c.pullLocalPart)) {
     throw new Error("pullLocalPart is required when email pull is enabled and must be a non-guessable local part (6-32 chars)");
   }
@@ -160,15 +149,15 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     : resolveConciergeModels(conciergeModelMode, c.conciergeModelId, c.conciergeFallbackModelId);
   return {
     ...c, senders, systems,
-    deploymentMode,
     webPortal,
+    emailPull,
+    emailConcierge,
     schoolEmailRecovery: webPortal ? (c.schoolEmailRecovery ?? false) : false,
     schoolEmailOtp: webPortal ? (c.schoolEmailOtp ?? false) : false,
     captchaProtection: webPortal ? (c.captchaProtection ?? false) : false,
     manageSenderDmarc: c.manageSenderDmarc ?? false,
     webPush: webPortal ? (c.webPush ?? false) : false,
     realtimeEvents: webPortal ? (c.realtimeEvents ?? true) : false,
-    emailConcierge,
     ...(emailPull && c.pullLocalPart ? { pullLocalPart: c.pullLocalPart } : { pullLocalPart: undefined }),
     ...(emailConcierge && c.conciergeLocalPart ? { conciergeLocalPart: c.conciergeLocalPart } : { conciergeLocalPart: undefined }),
     conciergeModelMode,
@@ -308,7 +297,7 @@ export class MailboxStack extends Stack {
       SYSTEMS: JSON.stringify(c.systems),
     };
     const conciergeAddress = c.emailConcierge && c.conciergeLocalPart ? `${c.conciergeLocalPart}@${c.mailDomain}` : undefined;
-    const pullAddress = featuresForMode(c.deploymentMode).emailPull && c.pullLocalPart
+    const pullAddress = c.emailPull && c.pullLocalPart
       ? `${c.pullLocalPart}@${c.mailDomain}` : undefined;
     const verificationEnv = {
       EPHEMERAL_TABLE: ephemeral.tableName,
@@ -438,7 +427,7 @@ export class MailboxStack extends Stack {
     const admit = run("MailAdmission", "inbound", "admit", inboundEnv, 10);
     const process = run("MailProcessor", "inbound", "processMail", {
       ...inboundEnv, RAW_BUCKET: raw.bucketName, MESSAGES_TABLE: messages.tableName,
-      ...(c.deploymentMode === "pull-only" ? { PULL_VERIFICATION_ONLY: "true" } : {}),
+      ...(c.emailPull && !c.webPortal && !c.emailConcierge ? { PULL_VERIFICATION_ONLY: "true" } : {}),
       ...(pushQueue ? { PUSH_QUEUE_URL: pushQueue.queueUrl } : {}),
       ...(realtimeApi ? { REALTIME_HTTP_DNS: realtimeApi.httpDns } : {}),
     });
@@ -809,7 +798,7 @@ export class MailboxStack extends Stack {
       new CfnOutput(this, "StudentUrl", { value: origin });
       if (realtimeApi) new CfnOutput(this, "RealtimeEndpoint", { value: `wss://${realtimeApi.realtimeDns}/event/realtime` });
     }
-    new CfnOutput(this, "DeploymentMode", { value: c.deploymentMode });
+    new CfnOutput(this, "EnabledInterfaces", { value: enabledInterfaces(c) });
     new CfnOutput(this, "AllowlistEndpoint", { value: `${staffApi.apiEndpoint}/staff/allowlist` });
     new CfnOutput(this, "AllowlistInvokeArn", { value: staffApi.arnForExecuteApi("POST", "/staff/allowlist", "$default") });
     new CfnOutput(this, "AllowlistExportEndpoint", { value: `${staffApi.apiEndpoint}/staff/allowlist-export` });
