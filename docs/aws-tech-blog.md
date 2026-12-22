@@ -18,6 +18,8 @@ Almost every modern application—identity providers like Amazon Cognito, cloud 
 
 In this post, we walk through the closed-loop privacy design, the four-plane serverless AWS architecture, the Zero-PII Strands Agents email concierge, admin-managed per-system isolation, two-phase email rotation, portal UX, encrypted offline disaster recovery, three independent composable student interfaces (`webPortal`, `emailPull`, and `emailConcierge`), and the zero-free-tier cost profile (starting at `$1.80/month` fixed baseline).
 
+**Full Demo Video:** Watch the [full end-to-end walkthrough on YouTube](https://youtu.be/9_fbLqJKpEM) covering all three independent student interfaces—deterministic email pull (`emailPull`), the passkey web portal (`webPortal`), and the Zero-PII AI Email Concierge (`emailConcierge`).
+
 ---
 
 ## Closed-loop anonymous authentication: one place to hide PII

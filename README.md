@@ -18,6 +18,8 @@ Enrollment is administrator-managed: administrators import approved email addres
 - [Full combined single-page article](docs/aws-tech-blog.md)
 - **Part 3:** [An Email Inbox You Only Use When You Need It](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) ([Markdown source](docs/blog-part3-email-only-inbox.md)) — deep dive into deterministic `emailPull` retrieval and composing `webPortal`, `emailPull`, and `emailConcierge`.
 
+**Full Demo Video:** Watch the [full end-to-end walkthrough on YouTube](https://youtu.be/9_fbLqJKpEM) covering all three independent student interfaces: deterministic email pull (`emailPull`), the passkey web portal (`webPortal`), and the Zero-PII AI Email Concierge (`emailConcierge`).
+
 **Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, Bedrock concierge estimates, and the WAF pricing change.
 
 ## Run locally

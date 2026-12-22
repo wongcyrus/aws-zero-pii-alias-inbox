@@ -12,6 +12,16 @@ Almost every application we use—Amazon Cognito user pools, cloud labs, learnin
 
 ---
 
+## Full End-to-End Demo
+
+Watch the complete walkthrough covering all three independent student interfaces—deterministic email pull (`emailPull`), the passkey-protected web portal (`webPortal`), and the Zero-PII AI Email Concierge (`emailConcierge`)—running end to end on Amazon SES and AWS Serverless:
+
+<Youtube id="9_fbLqJKpEM" />
+
+[Watch the full walkthrough on YouTube](https://youtu.be/9_fbLqJKpEM)
+
+---
+
 ## Why not just use centralized SSO everywhere?
 
 A common question is: *why not federate every app through a single SAML/OIDC identity provider?* In practice, centralized SSO is often impossible across real-world ecosystems:
