@@ -2,13 +2,13 @@
 
 Almost every application we use—Amazon Cognito user pools, cloud labs, learning portals, and third-party SaaS tools—still depends on an email address for **login, OTP, and forgot-password** flows. Yet a user's real email address is sensitive **Personally Identifiable Information (PII)**. Handing out real institutional or personal email addresses to every downstream app turns every vendor into another PII store, widens breach blast radius, and makes cross-system user tracking trivial.
 
-**AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) lets staff assign a separate email alias for each classroom service. A student can retrieve a recent code by emailing `myinbox` from their approved school account, or use a passkey-protected portal in a web deployment. Incoming verification mail is never automatically forwarded.
+**AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) lets staff assign a separate email alias for each classroom service. A student can retrieve a recent code by emailing the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) from their approved school account, or use a passkey-protected portal in a web deployment. Incoming verification mail is never automatically forwarded.
 
 - **Separate identity per service:** A connected app receives an admin-assigned, random five-word alias instead of the student's real email address.
 - **No raw address in the roster database:** DynamoDB stores an **AWS KMS HMAC-256** digest (`WL#v1#<hmac>`) for lookup. It is pseudonymous, not anonymous. SES and the school mail system still handle real addresses, and staff should protect their local roster and mapping files.
 - **15-minute retrieval window:** The app stops serving a message after expiry, even if physical deletion runs later. In `pull-only`, new records retain extracted verification fields and routing metadata rather than the subject and body.
 - **Lockout-free two-phase rotation:** Rotate any user's alias for a single system with a dual-active grace window without touching other systems or breaking passkeys.
-- **Choose the interface:** Use `pull-only` for retrieval, `email-only` for retrieval plus a separate AI helper, or `web-only` for a browser portal. `concierge-only`, `both`, and `all` (web portal + `myinbox` + AI helper) remain available.
+- **Choose the interface:** Use `pull-only` for retrieval, `email-only` for retrieval plus a separate AI helper, or `web-only` for a browser portal. `concierge-only`, `both`, and `all` (web portal + email pull + AI helper) remain available. Both service email local parts must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks, and can be rotated anytime with a single config edit and `cdk deploy`.
 
 ---
 
@@ -69,13 +69,13 @@ All modes share staff administration and verification-mail processing. AWS CDK d
    - `MailProcessor` parses staged mail to extract verification codes and approved links, then deletes the raw S3 object on normal completion. `pull-only` omits message text from new records; other modes can retain a subject and bounded plain-text body. Web deployments can signal a new arrival via **AWS AppSync Events** or optional **Web Push**, without including the message in the notification.
    - **Amazon EventBridge** runs `Cleanup` every 5 minutes to purge expired messages and orphaned S3 objects.
 4. **Deterministic Email Retrieval (`pull-only` / `email-only` / `all`):**
-   - A dedicated SES receipt rule passes metadata to `EmailPull`. There is no request-body staging, model invocation, or student website. The `myinbox` address returns active aliases and up to ten unexpired codes or approved links.
+   - A dedicated SES receipt rule passes metadata to `EmailPull` (guarded by a pre-KMS 60/min fleet circuit breaker). There is no request-body staging, model invocation, or student website. The configured non-guessable `PullAddress` (`<pullLocalPart>@<mailDomain>`, required with zero fallback) returns active aliases and up to ten unexpired codes or approved links.
 5. **AI Email Concierge (`email-only` / `concierge-only` / `both` / `all`):**
-   - A distinct SES receipt rule routes `helper@inbox.example.edu` to the concierge for supported questions. In `email-only` or `all`, `helper` and `myinbox` use the same account and alias data but different processing paths. See [Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents).
+   - A distinct SES receipt rule routes the configured non-guessable `ConciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, required with zero fallback) to the concierge for supported questions. In `email-only` or `all`, the pull and concierge addresses must differ and use separate processing paths on the same account and alias data. See [Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents).
 
 ### Student workflow without a web portal
 
-Staff import the roster and reserve aliases. A student emails `myinbox` from their approved school address; no command or special subject is required. The handler checks SES sender and malware verdicts, requires the envelope sender to match `From`, and uses the keyed roster lookup. The first valid request activates a pending account. The reply goes only to the matched school address, ignoring `Reply-To`, with one reply attempt per account per minute.
+Staff import the roster and reserve aliases. A student emails the deployment's configured `PullAddress` from their approved school address; no command or special subject is required. The handler checks SES sender and malware verdicts, requires the envelope sender to match `From`, enforces a pre-KMS fleet circuit breaker, and uses the keyed roster lookup. The first valid request activates a pending account. The reply goes only to the matched school address, ignoring `Reply-To`, with one reply attempt per account per minute.
 
 The school mailbox is now part of the authentication boundary. A delivered reply can outlive the app's 15-minute window; deleting a message from the app does not remove that reply or invalidate the service's code. Test from each school's actual mail gateway before rollout. [Part 3](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) explains how to choose between email and web retrieval.
 
@@ -138,9 +138,9 @@ Quick setup requires a delegated public Route 53 hosted zone. Use SES production
 <SimpleTab name="Quick Setup CLI">
 
 ```bash
-# Choose one student interface configuration
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only
+# Choose one student interface configuration (explicit non-guessable local parts required; zero defaults)
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only --pull-local-part pull-7k4m2p
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode web-only
 ```
 
@@ -164,14 +164,14 @@ Switching an existing web deployment to an email mode removes the student site a
 | Mode | Illustrative fixed monthly baseline | Trade-off |
 | - | - | - |
 | **`pull-only`** | **$1.80** | No student web endpoint or model; replies remain in school mail under its retention policy. |
-| **`email-only`** | **$1.90** | Adds a separate helper with temporary raw-request staging and model risk; `myinbox` still bypasses AI. |
+| **`email-only`** | **$1.90** | Adds a separate AI concierge with temporary raw-request staging and model risk; email pull still bypasses AI. |
 | **`web-only`** | **$11.20 through January 2027; ≈$9.50 from February 2027** | Passkey viewing avoids creating a retrieval reply, but requires a public student web surface. |
 
-Estimates assume `us-east-1`, one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. Usage and storage are extra. The [cost guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) also covers `concierge-only` (helper only), `both` (web plus helper), and `all` (web, `myinbox`, and helper—same fixed baseline as `both`: `$11.30` through January 2027 and `≈$9.60` from February 2027).
+Estimates assume `us-east-1`, one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. Usage and storage are extra. The [cost guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) also covers `concierge-only` (AI concierge only), `both` (web plus concierge), and `all` (web, email pull, and AI concierge—same fixed baseline as `both`: `$11.30` through January 2027 and `≈$9.60` from February 2027).
 
 ---
 
 ## Next: Part 2 & Part 3
 
-- **[Part 2: Hands-On with Amazon Ergo 1.0 — AI Email Concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents):** Covers the optional AI helper, account-scoped Strands tools, Bedrock Guardrails, and why its address stays separate from `myinbox`.
-- **[Part 3: An Email Inbox You Only Use When You Need It](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it):** Deep dive into deterministic, metadata-only `myinbox` retrieval and how to choose between `pull-only`, `email-only`, `web-only`, and `all`.
+- **[Part 2: Hands-On with Amazon Ergo 1.0 — AI Email Concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents):** Covers the optional AI concierge, account-scoped Strands tools, Bedrock Guardrails, and why its non-guessable address stays separate from deterministic email pull.
+- **[Part 3: An Email Inbox You Only Use When You Need It](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it):** Deep dive into deterministic, metadata-only email-pull retrieval and how to choose between `pull-only`, `email-only`, `web-only`, and `all`.
