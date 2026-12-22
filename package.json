@@ -14,6 +14,7 @@
     "test:browser": "npm run build && tsx --test test/chrome.integration.ts",
     "synth": "npm run build && cdk synth --strict",
     "deploy:mailbox": "tsx scripts/deploy-mailbox.ts",
+    "randomize-endpoints": "tsx scripts/randomize-endpoints.ts",
     "import-allowlist": "tsx scripts/import-allowlist.ts",
     "export-allowlist": "tsx scripts/export-allowlist.ts",
     "backup-state": "tsx scripts/backup-state.ts",

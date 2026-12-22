@@ -3,7 +3,9 @@ import test from "node:test";
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
 import { MailboxStack, parseConfig } from "../infra/mailbox-stack.js";
-import { assertReceiptSet, quickstartConfig, selectZone } from "../scripts/deploy-mailbox.js";
+import { assertReceiptSet, quickstartConfig, resolveQuickstartAddresses, selectZone } from "../scripts/deploy-mailbox.js";
+import { isCustomWebSubdomain } from "../src/endpoint-random.js";
+import { isServiceLocalPart } from "../src/concierge-policy.js";
 
 test("quick setup only selects an unambiguous exact public hosted zone", () => {
   const zone = { Id: "/hostedzone/ZPUBLIC", Name: "example.edu.", Config: { PrivateZone: false } };
@@ -13,18 +15,33 @@ test("quick setup only selects an unambiguous exact public hosted zone", () => {
   assert.throws(() => selectZone("example.edu", [zone, { ...zone, Id: "ZOTHER" }]));
 });
 
-test("a single domain configures dedicated hosts without approving external senders", () => {
-  const config = quickstartConfig("example.edu", "ZPUBLIC");
-  assert.equal(config.webDomain, "mailbox.example.edu");
+const testWebSubdomain = "web-5m8x2q";
+const testPullLocalPart = "pull-7k4m2p";
+const testConciergeLocalPart = "ask-9q3w8n";
+
+test("a single domain auto-randomizes webDomain by default and accepts explicit custom subdomains", () => {
+  const randomA = quickstartConfig("example.edu", "ZPUBLIC");
+  const randomB = quickstartConfig("example.edu", "ZPUBLIC");
+  assert.match(randomA.webDomain ?? "", /^web-[0-9a-f]{12}\.example\.edu$/);
+  assert.match(randomB.webDomain ?? "", /^web-[0-9a-f]{12}\.example\.edu$/);
+  assert.notEqual(randomA.webDomain, "mailbox.example.edu");
+  assert.notEqual(randomA.webDomain, randomB.webDomain);
+
+  for (const bad of ["mailbox", "mail", "inbox", "webmail", "portal", "login", "auth", "admin", "www", "abcde", "-badlabel"]) {
+    assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", undefined, undefined, { webSubdomain: bad }), /Invalid webSubdomain/);
+  }
+
+  const config = quickstartConfig("example.edu", "ZPUBLIC", undefined, undefined, { webSubdomain: testWebSubdomain });
+  assert.equal(config.webDomain, `${testWebSubdomain}.example.edu`);
   assert.equal(config.mailDomain, "inbox.example.edu");
   assert.deepEqual(config.schoolDomains, ["example.edu"]);
   assert.deepEqual(config.senders.map(({ domain }) => domain), [config.mailDomain]);
-  assert.throws(() => quickstartConfig("https://example.edu", "ZPUBLIC"));
+  assert.throws(() => quickstartConfig("https://example.edu", "ZPUBLIC", undefined, undefined, { webSubdomain: testWebSubdomain }));
 
   const template = Template.fromStack(new MailboxStack(new App(), "Quickstart", {
     env: { account: "111111111111", region: "us-east-1" }, config,
   }));
-  for (const [Name, Type] of [["mailbox.example.edu.", "A"], ["inbox.example.edu.", "MX"],
+  for (const [Name, Type] of [[`${testWebSubdomain}.example.edu.`, "A"], ["inbox.example.edu.", "MX"],
     ["_dmarc.inbox.example.edu.", "TXT"]]) {
     template.hasResourceProperties("AWS::Route53::RecordSet", { HostedZoneId: "ZPUBLIC", Name, Type });
   }
@@ -43,12 +60,14 @@ test("quick setup will not activate or accept a receipt set with unrelated rules
   assert.throws(() => assertReceiptSet({ ...own, Rules: [{ ...rule, Recipients: ["other.example.edu"] }] }, domain, true));
 });
 
-const testPullLocalPart = "pull-7k4m2p";
-const testConciergeLocalPart = "ask-9q3w8n";
-
-test("pull-only combination checks the exact SES rule and omits the student web and AI infrastructure", () => {
+test("pull-only combination auto-randomizes when unspecified, checks the exact SES rule, and omits web and AI infrastructure", () => {
   const pullOnly = { webPortal: false, emailPull: true, emailConcierge: false };
-  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", pullOnly), /pullLocalPart is required/);
+  const autoPull = quickstartConfig("example.edu", "ZPUBLIC", pullOnly);
+  assert.equal(autoPull.webDomain, undefined);
+  assert.equal(autoPull.conciergeLocalPart, undefined);
+  assert.match(autoPull.pullLocalPart ?? "", /^pull-[0-9a-f]{12}$/);
+  assert.ok(isServiceLocalPart(autoPull.pullLocalPart));
+  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", pullOnly, undefined, { pullLocalPart: "myinbox" }), /pullLocalPart is required/);
   const config = quickstartConfig("example.edu", "ZPUBLIC", pullOnly, undefined, { pullLocalPart: testPullLocalPart });
   assert.equal(config.webDomain, undefined);
   assert.equal(config.webPortal, false);
@@ -83,9 +102,17 @@ test("pull-only combination checks the exact SES rule and omits the student web 
   template.hasOutput("EnabledInterfaces", { Value: "pull" });
 });
 
-test("pull + concierge routes email pull before the separate AI concierge, without a student web stack", () => {
+test("pull + concierge auto-randomizes distinct addresses and routes email pull before AI concierge without a web stack", () => {
   const pullAndConcierge = { webPortal: false, emailPull: true, emailConcierge: true };
-  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", pullAndConcierge, undefined, { pullLocalPart: testPullLocalPart }), /conciergeLocalPart is required/);
+  const autoBoth = quickstartConfig("example.edu", "ZPUBLIC", pullAndConcierge);
+  assert.equal(autoBoth.webDomain, undefined);
+  assert.match(autoBoth.pullLocalPart ?? "", /^pull-[0-9a-f]{12}$/);
+  assert.match(autoBoth.conciergeLocalPart ?? "", /^ask-[0-9a-f]{12}$/);
+  assert.notEqual(autoBoth.pullLocalPart, autoBoth.conciergeLocalPart);
+  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", pullAndConcierge, undefined, {
+    pullLocalPart: testPullLocalPart,
+    conciergeLocalPart: "helper",
+  }), /conciergeLocalPart is required/);
   const config = quickstartConfig("example.edu", "ZPUBLIC", pullAndConcierge, undefined, {
     pullLocalPart: testPullLocalPart,
     conciergeLocalPart: testConciergeLocalPart,
@@ -111,6 +138,7 @@ test("pull + concierge routes email pull before the separate AI concierge, witho
 
 test("web + pull works independently without enabling AI concierge or Bedrock", () => {
   const config = quickstartConfig("example.edu", "ZPUBLIC", { webPortal: true, emailPull: true, emailConcierge: false }, undefined, {
+    webSubdomain: testWebSubdomain,
     pullLocalPart: testPullLocalPart,
   });
   const template = Template.fromStack(new MailboxStack(new App(), "WebPlusPull", {
@@ -118,13 +146,28 @@ test("web + pull works independently without enabling AI concierge or Bedrock", 
   }));
   template.resourceCountIs("AWS::CloudFront::Distribution", 1);
   template.resourceCountIs("AWS::Bedrock::Guardrail", 0);
-  template.hasOutput("StudentUrl", { Value: "https://mailbox.example.edu" });
+  template.hasOutput("StudentUrl", { Value: `https://${testWebSubdomain}.example.edu` });
   template.hasOutput("PullAddress", { Value: `${testPullLocalPart}@${config.mailDomain}` });
   template.hasOutput("EnabledInterfaces", { Value: "web,pull" });
 });
 
-test("all three independent interfaces compose cleanly and enforce zero-fallback validation", () => {
-  const config = quickstartConfig("example.edu", "ZPUBLIC", { webPortal: true, emailPull: true, emailConcierge: true }, undefined, {
+test("all three independent interfaces compose cleanly, auto-randomize unspecified endpoints, and enforce zero-fallback parseConfig", () => {
+  const allInterfaces = { webPortal: true, emailPull: true, emailConcierge: true };
+  const autoAll = quickstartConfig("example.edu", "ZPUBLIC", allInterfaces);
+  assert.match(autoAll.webDomain ?? "", /^web-[0-9a-f]{12}\.example\.edu$/);
+  assert.ok(isCustomWebSubdomain(autoAll.webDomain?.replace(/\.example\.edu$/, "")));
+  assert.match(autoAll.pullLocalPart ?? "", /^pull-[0-9a-f]{12}$/);
+  assert.match(autoAll.conciergeLocalPart ?? "", /^ask-[0-9a-f]{12}$/);
+  assert.notEqual(autoAll.pullLocalPart, autoAll.conciergeLocalPart);
+
+  const mixed = quickstartConfig("example.edu", "ZPUBLIC", allInterfaces, undefined, { webSubdomain: testWebSubdomain });
+  assert.equal(mixed.webDomain, `${testWebSubdomain}.example.edu`);
+  assert.match(mixed.pullLocalPart ?? "", /^pull-[0-9a-f]{12}$/);
+  assert.match(mixed.conciergeLocalPart ?? "", /^ask-[0-9a-f]{12}$/);
+  assert.notEqual(mixed.pullLocalPart, mixed.conciergeLocalPart);
+
+  const config = quickstartConfig("example.edu", "ZPUBLIC", allInterfaces, undefined, {
+    webSubdomain: testWebSubdomain,
     pullLocalPart: testPullLocalPart,
     conciergeLocalPart: testConciergeLocalPart,
   });
@@ -133,7 +176,7 @@ test("all three independent interfaces compose cleanly and enforce zero-fallback
   }));
   const pull = `${testPullLocalPart}@${config.mailDomain}`;
   const helper = `${testConciergeLocalPart}@${config.mailDomain}`;
-  template.hasOutput("StudentUrl", { Value: "https://mailbox.example.edu" });
+  template.hasOutput("StudentUrl", { Value: `https://${testWebSubdomain}.example.edu` });
   template.hasOutput("PullAddress", { Value: pull });
   template.hasOutput("ConciergeAddress", { Value: helper });
   template.hasOutput("EnabledInterfaces", { Value: "web,pull,concierge" });
@@ -163,9 +206,26 @@ test("all three independent interfaces compose cleanly and enforce zero-fallback
     assert.throws(() => parseConfig({ ...config, pullLocalPart: bad }), /pullLocalPart is required/);
     assert.throws(() => parseConfig({ ...config, conciergeLocalPart: bad }), /conciergeLocalPart is required/);
   }
+  assert.throws(() => parseConfig({ ...config, webDomain: undefined }), /Invalid mailbox domains/);
   assert.throws(() => parseConfig({ ...config, pullLocalPart: undefined }), /pullLocalPart is required/);
   assert.throws(() => parseConfig({ ...config, conciergeLocalPart: undefined }), /conciergeLocalPart is required/);
   assert.throws(() => parseConfig({ ...config, webPortal: false, emailPull: false, emailConcierge: false }), /At least one student interface/);
   assert.throws(() => parseConfig({ ...config, emailPull: undefined }), /must each be explicitly set/);
   assert.throws(() => parseConfig({ ...config, deploymentMode: "both" }), /deploymentMode is no longer supported/);
+});
+
+test("quick setup re-runs reuse saved randomized endpoints idempotently while still catching mismatches", () => {
+  const allInterfaces = { webPortal: true, emailPull: true, emailConcierge: true };
+  const saved = quickstartConfig("example.edu", "ZPUBLIC", allInterfaces);
+
+  const reused = resolveQuickstartAddresses("example.edu", allInterfaces, {}, saved);
+  const rerun = quickstartConfig("example.edu", "ZPUBLIC", allInterfaces, undefined, reused);
+  assert.deepEqual(rerun, saved);
+
+  const overridden = resolveQuickstartAddresses("example.edu", allInterfaces, { webSubdomain: testWebSubdomain }, saved);
+  const rerunWithOverride = quickstartConfig("example.edu", "ZPUBLIC", allInterfaces, undefined, overridden);
+  assert.notDeepEqual(rerunWithOverride, saved);
+  assert.equal(rerunWithOverride.webDomain, `${testWebSubdomain}.example.edu`);
+
+  assert.equal(resolveQuickstartAddresses("example.edu", allInterfaces, undefined, undefined), undefined);
 });

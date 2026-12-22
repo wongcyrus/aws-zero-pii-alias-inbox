@@ -5,6 +5,12 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { enabledInterfaces, parseConfig, type StudentInterfaces } from "../infra/mailbox-stack.js";
 import { isConciergeModelMode, isServiceLocalPart, type ConciergeModelMode } from "../src/concierge-policy.js";
+import {
+  isCustomWebSubdomain,
+  randomConciergeLocalPart,
+  randomPullLocalPart,
+  randomWebSubdomain,
+} from "../src/endpoint-random.js";
 
 const region = "us-east-1";
 const stack = "StudentMailbox";
@@ -27,9 +33,35 @@ export function selectZone(domain: string, zones: Zone[]) {
 }
 
 export type QuickstartAddressOptions = {
+  webSubdomain?: string;
   pullLocalPart?: string;
   conciergeLocalPart?: string;
 };
+
+export function resolveQuickstartAddresses(
+  domain: string,
+  interfaces: StudentInterfaces,
+  addresses: QuickstartAddressOptions | undefined,
+  saved: unknown,
+): QuickstartAddressOptions | undefined {
+  if (saved === undefined) return addresses;
+  const savedConfig = parseConfig(saved);
+  const resolved: QuickstartAddressOptions = { ...addresses };
+  if (interfaces.webPortal && resolved.webSubdomain === undefined && savedConfig.webPortal && savedConfig.webDomain) {
+    const suffix = `.${domain}`;
+    if (savedConfig.webDomain.endsWith(suffix)) {
+      const label = savedConfig.webDomain.slice(0, -suffix.length);
+      if (isCustomWebSubdomain(label)) resolved.webSubdomain = label;
+    }
+  }
+  if (interfaces.emailPull && resolved.pullLocalPart === undefined && savedConfig.emailPull && savedConfig.pullLocalPart) {
+    resolved.pullLocalPart = savedConfig.pullLocalPart;
+  }
+  if (interfaces.emailConcierge && resolved.conciergeLocalPart === undefined && savedConfig.emailConcierge && savedConfig.conciergeLocalPart) {
+    resolved.conciergeLocalPart = savedConfig.conciergeLocalPart;
+  }
+  return resolved;
+}
 
 export function quickstartConfig(
   domain: string,
@@ -40,20 +72,46 @@ export function quickstartConfig(
 ) {
   const mailDomain = `inbox.${domain}`;
   const { webPortal, emailPull, emailConcierge } = interfaces;
+  let webSubdomain: string | undefined;
+  if (webPortal) {
+    if (addresses?.webSubdomain !== undefined) {
+      if (!isCustomWebSubdomain(addresses.webSubdomain)) {
+        throw new Error(
+          "Invalid webSubdomain. Use a custom non-guessable DNS label (6-32 chars, not a predictable default like mailbox or portal).",
+        );
+      }
+      webSubdomain = addresses.webSubdomain;
+    } else {
+      webSubdomain = randomWebSubdomain();
+    }
+  }
+  let pullLocalPart = emailPull
+    ? (addresses?.pullLocalPart !== undefined ? addresses.pullLocalPart : randomPullLocalPart())
+    : undefined;
+  let conciergeLocalPart = emailConcierge
+    ? (addresses?.conciergeLocalPart !== undefined ? addresses.conciergeLocalPart : randomConciergeLocalPart())
+    : undefined;
+  if (emailPull && emailConcierge && pullLocalPart === conciergeLocalPart) {
+    if (addresses?.conciergeLocalPart === undefined) {
+      while (conciergeLocalPart === pullLocalPart) conciergeLocalPart = randomConciergeLocalPart();
+    } else if (addresses?.pullLocalPart === undefined) {
+      while (pullLocalPart === conciergeLocalPart) pullLocalPart = randomPullLocalPart();
+    }
+  }
   return parseConfig({
     zoneId,
     zoneName: domain,
     webPortal,
     emailPull,
     emailConcierge,
-    ...(webPortal ? { webDomain: `mailbox.${domain}` } : {}),
+    ...(webPortal && webSubdomain ? { webDomain: `${webSubdomain}.${domain}` } : {}),
     mailDomain,
     schoolDomains: [domain],
     senders: [{ domain: mailDomain, label: "Alias Inbox test", codeLength: 6, linkHosts: [], linkPathPrefixes: [] }],
     captchaProtection: webPortal,
     manageSenderDmarc: true,
-    ...(emailPull && addresses?.pullLocalPart ? { pullLocalPart: addresses.pullLocalPart } : {}),
-    ...(emailConcierge && addresses?.conciergeLocalPart ? { conciergeLocalPart: addresses.conciergeLocalPart } : {}),
+    ...(emailPull && pullLocalPart ? { pullLocalPart } : {}),
+    ...(emailConcierge && conciergeLocalPart ? { conciergeLocalPart } : {}),
     ...(modelMode ? { conciergeModelMode: modelMode } : {}),
   });
 }
@@ -99,7 +157,12 @@ async function deploy(
   if (!/^\d{12}$/.test(account)) throw new Error("AWS did not return a valid account ID.");
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
-  const config = quickstartConfig(domain, zoneId, interfaces, modelMode, addresses);
+  const dir = "cdk.out-private/domain-setup";
+  const path = `${dir}/${account}.json`;
+  const saved = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+  const savedConfig = saved !== undefined ? parseConfig(saved) : undefined;
+  const effectiveAddresses = resolveQuickstartAddresses(domain, interfaces, addresses, saved);
+  const config = quickstartConfig(domain, zoneId, interfaces, modelMode, effectiveAddresses);
   const pullAddress = config.emailPull && config.pullLocalPart
     ? `${config.pullLocalPart}@${config.mailDomain}` : undefined;
   const conciergeAddress = config.emailConcierge && config.conciergeLocalPart
@@ -110,10 +173,7 @@ async function deploy(
     throw new Error("Public DNS does not delegate the domain to this hosted zone. Verify delegation before deploying.");
   }
 
-  const dir = "cdk.out-private/domain-setup";
-  const path = `${dir}/${account}.json`;
-  const saved = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
-  if (saved !== undefined && !isDeepStrictEqual(parseConfig(saved), config)) {
+  if (savedConfig !== undefined && !isDeepStrictEqual(savedConfig, config)) {
     throw new Error("The generated config belongs to a different setup or was edited. Use the advanced deployment instructions.");
   }
   const prior = describeStack(stack);
@@ -131,7 +191,7 @@ async function deploy(
     const hosts = [config.mailDomain, ...(config.webPortal && config.webDomain ? [config.webDomain] : [])];
     if (ResourceRecordSets.some(({ Name }) => hosts.some((host) =>
       dnsName(Name) === host || dnsName(Name).endsWith(`.${host}`)))) {
-      throw new Error("The default mailbox subdomains already have DNS records. Use the advanced deployment instructions.");
+      throw new Error("The selected mailbox subdomains already have DNS records. Use the advanced deployment instructions.");
     }
     const { RuleSets } = aws<{ RuleSets: { Name: string }[] }>("ses", "list-receipt-rule-sets");
     if (RuleSets.some(({ Name }) => Name === ruleSet)) {
@@ -178,6 +238,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let emailPull = false;
   let emailConcierge = false;
   let modelMode: ConciergeModelMode | undefined;
+  let webSubdomain: string | undefined;
   let pullLocalPart: string | undefined;
   let conciergeLocalPart: string | undefined;
   const positional: string[] = [];
@@ -196,6 +257,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.exit();
       }
       modelMode = value;
+    } else if (args[i] === "--web-subdomain") {
+      const value = args[++i];
+      if (!isCustomWebSubdomain(value)) {
+        console.error("Invalid --web-subdomain value. Use a custom non-guessable DNS label (6-32 chars, not a predictable default like mailbox or portal).");
+        process.exitCode = 1;
+        process.exit();
+      }
+      webSubdomain = value;
     } else if (args[i] === "--pull-local-part") {
       const value = args[++i];
       if (!isServiceLocalPart(value)) {
@@ -222,12 +291,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
   if (positional.length !== 1 || !domain || (!webPortal && !emailPull && !emailConcierge)) {
-    console.error("Usage: npm run deploy:mailbox -- example.edu [--web] [--pull --pull-local-part <name>] [--concierge --concierge-local-part <name> [--model-mode nova2|ergo|nova2-ergo-fallback]]");
+    console.error("Usage: npm run deploy:mailbox -- example.edu [--web [--web-subdomain <label>]] [--pull [--pull-local-part <name>]] [--concierge [--concierge-local-part <name>] [--model-mode nova2|ergo|nova2-ergo-fallback]]");
     process.exitCode = 1;
   } else {
     try {
       const interfaces: StudentInterfaces = { webPortal, emailPull, emailConcierge };
-      const addresses = { pullLocalPart, conciergeLocalPart };
+      const addresses: QuickstartAddressOptions = { webSubdomain, pullLocalPart, conciergeLocalPart };
       quickstartConfig(domain, "ZEXAMPLE", interfaces, modelMode, addresses);
       await deploy(domain, interfaces, modelMode, addresses);
     } catch (error) {

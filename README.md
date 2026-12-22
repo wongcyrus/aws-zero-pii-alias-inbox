@@ -59,19 +59,22 @@ All deployments share the core alias pipeline, KMS HMAC key, Route 53 hosted zon
 
 ### Quick setup: provide only your domain
 
-With Node.js 22+, AWS CLI v2, `npm ci` already run, and an authenticated deployment profile, combine any of `--web`, `--pull`, and `--concierge`:
+With Node.js 22+, AWS CLI v2, `npm ci` already run, and an authenticated deployment profile, combine any of `--web`, `--pull`, and `--concierge`. **Every enabled endpoint is automatically randomized with 48-bit cryptographic randomness (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`) unless you specify an explicit custom value—there are never constant defaults like `mailbox.`, `myinbox`, or `helper`:**
 
 ```sh
-# Any single interface, pair, or all three (non-guessable 6-32 char local parts required; zero defaults):
+# Any single interface, pair, or all three (auto-randomized endpoints by default; zero constant defaults):
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --pull-local-part pull-7k4m2p
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --concierge --concierge-local-part ask-9q3w8n --model-mode ergo
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --pull-local-part pull-7k4m2p
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n --model-mode nova2-ergo-fallback
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --concierge --model-mode ergo
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --concierge
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge --model-mode nova2-ergo-fallback
+
+# Or specify explicit custom non-guessable names (6-32 chars; predictable defaults like mailbox/portal/myinbox/helper are rejected):
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --web-subdomain web-5m8x2q --pull --pull-local-part pull-7k4m2p --concierge --concierge-local-part ask-9q3w8n
 ```
 
-In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://mailbox.example.edu` (when `--web` is set) with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`.
+In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://<web-subdomain>.example.edu` (when `--web` is set—auto-randomized `web-<12hex>.example.edu` unless `--web-subdomain` is passed) with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`. Rerunning quick setup with the same domain and flags reuses the saved endpoints from `cdk.out-private/domain-setup/<account>.json` idempotently; for ongoing endpoint rotation, copy that config to `mailbox.config.json` and use `npm run randomize-endpoints` + `npx cdk deploy`.
 
 Quick setup is for unused subdomains and an account with no existing SES receiving setup in `us-east-1`. It stops on conflicts rather than replacing DNS, an active rule set, or a stack installed through the advanced path. If your domain isn't already delegated to Route 53, [set up its public hosted zone](#if-you-dont-have-a-public-hosted-zone) first. Use an AWS Region/account that meets your school's data location requirements.
 
@@ -139,21 +142,28 @@ Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"
   - Per-user & global request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) — sends a helpful `$0` non-LLM rate-limit reminder (capped at 1 per 10 minutes per user) with the web portal link; unknown/disabled senders are silently dropped.
   - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 1024`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
 
-### Rotating service email addresses (`pullLocalPart` / `conciergeLocalPart`)
+### Rotating endpoints (`webDomain` / `pullLocalPart` / `conciergeLocalPart`)
 
-Both `pullLocalPart` and `conciergeLocalPart` have **zero defaults or fallbacks**—CDK requires explicit non-guessable 6–32 character local parts whenever those channels are enabled (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, `verify`), and the Lambda handlers fail closed if their environment variables are missing.
+In `mailbox.config.json`, `webDomain`, `pullLocalPart`, and `conciergeLocalPart` have **zero defaults or fallbacks**—CDK requires explicit values whenever their interface is enabled (rejecting common or reserved local parts like `helper`, `myinbox`, `inbox`, `admin`, `support`, `verify`), and the Lambda handlers fail closed if their environment variables are missing. Quick setup (`npm run deploy:mailbox`) auto-generates fresh 48-bit random values for every enabled interface unless you specify explicit custom flags.
 
-To rotate either service address at any time with zero impact on student accounts, aliases, passkeys, DynamoDB tables, or KMS keys:
+To rotate any enabled endpoint in your private `mailbox.config.json` at any time:
 
 ```sh
-# 1. Generate fresh random 48-bit local parts in your private mailbox.config.json
-node -e 'const fs=require("node:fs"),c=require("node:crypto"),f="mailbox.config.json",j=JSON.parse(fs.readFileSync(f,"utf8"));j.pullLocalPart="pull-"+c.randomBytes(6).toString("hex");j.conciergeLocalPart="ask-"+c.randomBytes(6).toString("hex");fs.writeFileSync(f,JSON.stringify(j,null,2)+"\n",{mode:0o600});console.log({pullLocalPart:j.pullLocalPart,conciergeLocalPart:j.conciergeLocalPart});'
+# 1. Rotate email service addresses only (zero passkey impact; add --dry-run to preview first)
+npm run randomize-endpoints -- mailbox.config.json --pull --concierge
 
-# 2. Redeploy (updates SES receipt rules, IAM ses:FromAddress locks, and Lambda env vars in sync)
+# Or rotate every enabled endpoint including webDomain (or target --web alone):
+npm run randomize-endpoints -- mailbox.config.json --all
+npm run randomize-endpoints -- mailbox.config.json --web --dry-run
+
+# 2. Redeploy (updates SES receipt rules, IAM ses:FromAddress locks, ACM/CloudFront/Route 53, and Lambda env vars in sync)
 npx cdk deploy StudentMailbox -c config=mailbox.config.json
 ```
 
-Rotation is an **immediate cutover**: once deployed, the old service address stops matching the SES receipt rule right away. Share the new `PullAddress` / `ConciergeAddress` stack output privately with students (public `GET /api/config` returns only boolean login-UI switches and never publishes service email addresses or AppSync hostnames).
+`npm run randomize-endpoints` validates the file with `parseConfig`, updates only the requested enabled targets while preserving all other fields, writes atomically with mode `0600`, and fails clearly if you request a disabled interface.
+
+- **Email address rotation (`--pull` / `--concierge`):** Zero impact on student accounts, aliases, passkeys, DynamoDB tables, or KMS keys. Rotation is an **immediate cutover**: once deployed, the old service address stops matching the SES receipt rule right away. Share the new `PullAddress` / `ConciergeAddress` stack output privately with students (public `GET /api/config` returns only boolean login-UI switches and never publishes service email addresses or AppSync hostnames).
+- **Web portal hostname rotation (`--web` / `--all`):** Changing `webDomain` changes the WebAuthn Relying Party ID (`rpID`), so existing passkeys bound to the old hostname stop working and students will need to re-register passkeys after `cdk deploy` (their accounts, aliases, and school email-code sign-in remain intact). Also note that public ACM TLS certificates for `webDomain` are recorded in public Certificate Transparency (CT) logs—randomizing `webDomain` eliminates guessable defaults like `mailbox.` or `portal.`, while actual access control remains enforced by WebAuthn passkeys, allowlisted school OTP, AWS WAF CAPTCHA, and the runtime CloudFront origin-proof secret.
 
 ### Optional browser notifications & real-time inbox push (AWS AppSync Events)
 

@@ -8,7 +8,7 @@ Almost every application we use—Amazon Cognito user pools, cloud labs, learnin
 - **No raw address in the roster database:** DynamoDB stores an **AWS KMS HMAC-256** digest (`WL#v1#<hmac>`) for lookup. It is pseudonymous, not anonymous. SES and the school mail system still handle real addresses, and staff should protect their local roster and mapping files.
 - **15-minute retrieval window:** The app stops serving a message after expiry, even if physical deletion runs later. When `emailPull` is enabled without `webPortal` or `emailConcierge`, new records retain extracted verification fields and routing metadata rather than the subject and body.
 - **Lockout-free two-phase rotation:** Rotate any user's alias for a single system with a dual-active grace window without touching other systems or breaking passkeys.
-- **Three independent, composable student interfaces:** Toggle `webPortal`, `emailPull`, and `emailConcierge` independently in any combination (one, two, or all three—no rigid `-only` or `both` presets). Both service email local parts must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks, and can be rotated anytime with a single config edit and `cdk deploy`.
+- **Three independent, composable student interfaces:** Toggle `webPortal`, `emailPull`, and `emailConcierge` independently in any combination (one, two, or all three—no rigid `-only` or `both` presets). Quick setup automatically generates fresh 48-bit random endpoints (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`) unless you specify explicit custom names—never falling back to constant defaults like `mailbox.`, `myinbox`, or `helper`—and `npm run randomize-endpoints` lets you rotate any enabled endpoint anytime before `cdk deploy`.
 
 ---
 
@@ -140,11 +140,14 @@ Quick setup requires a delegated public Route 53 hosted zone. Use SES production
 <SimpleTab name="Quick Setup CLI">
 
 ```bash
-# Combine any of the 3 independent interfaces (--web, --pull, --concierge; zero defaults)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --pull-local-part pull-7k4m2p
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+# Combine any of the 3 independent interfaces (auto-randomizes every enabled endpoint unless specified; zero constant defaults)
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --pull --concierge
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge
+
+# Or supply explicit custom non-guessable labels/local parts (6-32 chars):
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --web-subdomain web-5m8x2q --pull --pull-local-part pull-7k4m2p --concierge --concierge-local-part ask-9q3w8n
 ```
 
 </SimpleTab>
@@ -152,6 +155,9 @@ AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --co
 <SimpleTab name="Advanced CDK Deploy">
 
 ```bash
+# Optional: rotate enabled endpoints in mailbox.config.json (--pull --concierge keeps passkeys; --all also rotates webDomain)
+npm run randomize-endpoints -- mailbox.config.json --pull --concierge
+
 # Use your existing private config, or override interface booleans directly
 npm run build
 npx cdk diff -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=false
@@ -162,7 +168,7 @@ npx cdk deploy -c config=mailbox.config.json -c webPortal=false -c emailPull=tru
 
 </SimpleTabs>
 
-Disabling `webPortal` on an existing deployment removes the student site and push registrations while retaining accounts, aliases, and the staff API. Confirm the active SES rule set and check the real mail path before switching students over. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#deterministic-email-pull-emailpull-true).
+Disabling `webPortal` on an existing deployment removes the student site and push registrations while retaining accounts, aliases, and the staff API. Note that rotating `webDomain` with `npm run randomize-endpoints -- mailbox.config.json --web` (or `--all`) changes the WebAuthn Relying Party ID (`rpID`), so students must re-register passkeys after `cdk deploy`, and ACM certificates for `webDomain` still appear in public Certificate Transparency logs (randomization prevents guessing predictable defaults rather than hiding the host from CT monitors). Confirm the active SES rule set and check the real mail path before switching students over. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#deterministic-email-pull-emailpull-true).
 
 | AWS Resource (Zero Free Tier, `us-east-1`) | Shared Core | + `emailPull` | + `emailConcierge` | + `webPortal` |
 | - | - | - | - | - |
