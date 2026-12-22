@@ -11,8 +11,6 @@ import { configuredSystems, emailKey, systemLabel } from "./allowlist.js";
 import {
   admittedConciergeMail,
   buildReplySubject,
-  defaultConciergeLocalPart,
-  defaultConciergeModelId,
   formatDeterministicFallback,
   formatRateLimitNotice,
   modelCannotAnswer,
@@ -37,13 +35,12 @@ const s3 = new S3Client({});
 const ses = new SESv2Client({});
 
 const bucket = process.env.RAW_BUCKET!;
-const mailDomain = process.env.MAIL_DOMAIN!;
 const origin = process.env.ORIGIN?.trim() ?? "";
 const region = process.env.AWS_REGION ?? "us-east-1";
 const schoolDomains: string[] = JSON.parse(process.env.SCHOOL_DOMAINS ?? "[]");
-const conciergeAddress = (process.env.CONCIERGE_ADDRESS ?? `${defaultConciergeLocalPart}@${mailDomain}`).toLowerCase();
+const conciergeAddress = process.env.CONCIERGE_ADDRESS?.trim().toLowerCase() ?? "";
 const configurationSet = process.env.SES_CONFIGURATION_SET?.trim() || undefined;
-const conciergeModelId = process.env.CONCIERGE_MODEL_ID ?? defaultConciergeModelId;
+const conciergeModelId = process.env.CONCIERGE_MODEL_ID?.trim() ?? "";
 const conciergeFallbackModelId = process.env.CONCIERGE_FALLBACK_MODEL_ID?.trim() || undefined;
 const conciergeGuardrailId = process.env.CONCIERGE_GUARDRAIL_ID?.trim() || undefined;
 const conciergeGuardrailVersion = process.env.CONCIERGE_GUARDRAIL_VERSION?.trim() || undefined;
@@ -617,6 +614,7 @@ async function sendConciergeReply(params: {
 
 export async function admit(event: SESEvent) {
   try {
+    if (!conciergeAddress) return { disposition: "STOP_RULE" };
     const candidate = event.Records.length === 1 &&
       admittedConciergeMail(event.Records[0].ses, conciergeAddress, schoolDomains);
     if (candidate) return { disposition: "CONTINUE" };
@@ -627,6 +625,7 @@ export async function admit(event: SESEvent) {
 }
 
 export async function processConcierge(event: SESEvent) {
+  if (!conciergeAddress || !conciergeModelId) return;
   const candidate = event.Records.length === 1
     ? admittedConciergeMail(event.Records[0].ses, conciergeAddress, schoolDomains)
     : undefined;

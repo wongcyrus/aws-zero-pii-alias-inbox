@@ -35,7 +35,8 @@ import {
 import { admitted } from "../src/inbound-policy.js";
 import { runConciergeAgent, runConciergeWithFallback } from "../src/concierge.js";
 
-const conciergeAddress = "helper@inbox.example.edu";
+const conciergeLocalPart = "ask-9q3w8n";
+const conciergeAddress = `${conciergeLocalPart}@inbox.example.edu`;
 const schoolDomains = ["students.example.edu", "staff.example.edu"];
 
 function makeSesMessage(overrides?: {
@@ -138,6 +139,14 @@ test("admittedConciergeMail rejects spoofed From, failed SPF/DKIM, external doma
   );
   assert.equal(
     admittedConciergeMail(makeSesMessage({ spf: "FAIL" }), conciergeAddress, schoolDomains),
+    undefined,
+  );
+  assert.equal(
+    admittedConciergeMail(makeSesMessage(), "", schoolDomains),
+    undefined,
+  );
+  assert.equal(
+    admittedConciergeMail(makeSesMessage(), "not-an-email", schoolDomains),
     undefined,
   );
   assert.equal(

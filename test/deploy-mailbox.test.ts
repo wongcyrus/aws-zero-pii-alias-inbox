@@ -43,12 +43,16 @@ test("quick setup will not activate or accept a receipt set with unrelated rules
   assert.throws(() => assertReceiptSet({ ...own, Rules: [{ ...rule, Recipients: ["other.example.edu"] }] }, domain, true));
 });
 
+const testPullLocalPart = "pull-7k4m2p";
+const testConciergeLocalPart = "ask-9q3w8n";
+
 test("pull-only setup checks the exact SES rule and omits the student and AI infrastructure", () => {
-  const config = quickstartConfig("example.edu", "ZPUBLIC", "pull-only");
+  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", "pull-only"), /pullLocalPart is required/);
+  const config = quickstartConfig("example.edu", "ZPUBLIC", "pull-only", undefined, { pullLocalPart: testPullLocalPart });
   assert.equal(config.webDomain, undefined);
   assert.equal(config.emailConcierge, false);
   const domain = config.mailDomain;
-  const address = `myinbox@${domain}`;
+  const address = `${testPullLocalPart}@${domain}`;
   const set = { Metadata: { Name: "student-mailbox" }, Rules: [
     { Name: "student-mailbox-inbound", Enabled: true, Recipients: [domain] },
     { Name: "student-mailbox-pull", Enabled: true, Recipients: [address] },
@@ -76,8 +80,12 @@ test("pull-only setup checks the exact SES rule and omits the student and AI inf
   template.hasOutput("DeploymentMode", { Value: "pull-only" });
 });
 
-test("email-only routes myinbox before the separate AI helper, without a student web stack", () => {
-  const config = quickstartConfig("example.edu", "ZPUBLIC", "email-only");
+test("email-only routes email pull before the separate AI concierge, without a student web stack", () => {
+  assert.throws(() => quickstartConfig("example.edu", "ZPUBLIC", "email-only", undefined, { pullLocalPart: testPullLocalPart }), /conciergeLocalPart is required/);
+  const config = quickstartConfig("example.edu", "ZPUBLIC", "email-only", undefined, {
+    pullLocalPart: testPullLocalPart,
+    conciergeLocalPart: testConciergeLocalPart,
+  });
   assert.equal(config.webDomain, undefined);
   const template = Template.fromStack(new MailboxStack(new App(), "EmailOnly", {
     env: { account: "111111111111", region: "us-east-1" }, config,
@@ -85,8 +93,8 @@ test("email-only routes myinbox before the separate AI helper, without a student
   const rules = Object.values(template.findResources("AWS::SES::ReceiptRule")).map(x => x.Properties);
   const ordered = ["student-mailbox-inbound", "student-mailbox-pull", "student-mailbox-concierge"]
     .map(name => rules.find(x => x.Rule.Name === name)!);
-  const pull = `myinbox@${config.mailDomain}`;
-  const helper = `${config.conciergeLocalPart}@${config.mailDomain}`;
+  const pull = `${testPullLocalPart}@${config.mailDomain}`;
+  const helper = `${testConciergeLocalPart}@${config.mailDomain}`;
   assert.equal(ordered[2].After, ordered[1].Rule.Name);
   assert.notDeepEqual(ordered[1].Rule.Actions[0], ordered[2].Rule.Actions[0]);
   assert.doesNotThrow(() => assertReceiptSet({ Metadata: { Name: "student-mailbox" },
@@ -97,12 +105,15 @@ test("email-only routes myinbox before the separate AI helper, without a student
 });
 
 test("all enables the web portal and both isolated email routes", () => {
-  const config = quickstartConfig("example.edu", "ZPUBLIC", "all");
+  const config = quickstartConfig("example.edu", "ZPUBLIC", "all", undefined, {
+    pullLocalPart: testPullLocalPart,
+    conciergeLocalPart: testConciergeLocalPart,
+  });
   const template = Template.fromStack(new MailboxStack(new App(), "AllChannels", {
     env: { account: "111111111111", region: "us-east-1" }, config,
   }));
-  const pull = `myinbox@${config.mailDomain}`;
-  const helper = `helper@${config.mailDomain}`;
+  const pull = `${testPullLocalPart}@${config.mailDomain}`;
+  const helper = `${testConciergeLocalPart}@${config.mailDomain}`;
   template.hasOutput("StudentUrl", { Value: "https://mailbox.example.edu" });
   template.hasOutput("PullAddress", { Value: pull });
   template.hasOutput("ConciergeAddress", { Value: helper });
@@ -126,5 +137,12 @@ test("all enables the web portal and both isolated email routes", () => {
     assert.deepEqual(sendStmt.Condition?.["ForAllValues:StringLike"]?.["ses:Recipients"], ["*@example.edu"]);
     assert.equal(sendStmt.Condition?.Null?.["ses:Recipients"], "false");
   }
-  assert.throws(() => parseConfig({ ...config, conciergeLocalPart: "myinbox" }), /must differ/);
+  assert.throws(() => parseConfig({ ...config, conciergeLocalPart: testPullLocalPart }), /must differ/);
+  // Rejects guessable/reserved names and missing local parts (zero fallback)
+  for (const bad of ["helper", "myinbox", "inbox", "admin", "help", "support", "verify", "abc"]) {
+    assert.throws(() => parseConfig({ ...config, pullLocalPart: bad }), /pullLocalPart is required/);
+    assert.throws(() => parseConfig({ ...config, conciergeLocalPart: bad }), /conciergeLocalPart is required/);
+  }
+  assert.throws(() => parseConfig({ ...config, pullLocalPart: undefined }), /pullLocalPart is required/);
+  assert.throws(() => parseConfig({ ...config, conciergeLocalPart: undefined }), /conciergeLocalPart is required/);
 });

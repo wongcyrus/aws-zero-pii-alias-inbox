@@ -17,13 +17,12 @@ import { isDnsName, parseSenders, parseSystems } from "../src/policy.js";
 import type { Sender, System } from "../src/policy.js";
 import {
   bedrockResourceArnsForModels,
-  defaultConciergeLocalPart,
   defaultConciergeModelMode,
   isBedrockModelId,
-  isConciergeLocalPart,
   isConciergeModelMode,
   isGuardrailId,
   isGuardrailVersion,
+  isServiceLocalPart,
   offTopicRefusalMessage,
   parseConciergeLimits,
   resolveConciergeModels,
@@ -43,7 +42,6 @@ const deploymentFeatures = {
 };
 export type DeploymentMode = keyof typeof deploymentFeatures;
 export const deploymentModes = Object.keys(deploymentFeatures).join(" | ");
-export const pullLocalPart = "myinbox";
 
 export function isDeploymentMode(value: unknown): value is DeploymentMode {
   return typeof value === "string" && Object.hasOwn(deploymentFeatures, value);
@@ -72,7 +70,8 @@ export type MailboxConfig = {
   webPush: boolean;
   realtimeEvents: boolean;
   emailConcierge: boolean;
-  conciergeLocalPart: string;
+  pullLocalPart?: string;
+  conciergeLocalPart?: string;
   conciergeModelMode: ConciergeModelMode;
   conciergeModelId: string;
   conciergeFallbackModelId?: string;
@@ -113,8 +112,14 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     ?? c.deploymentMode
     ?? ((c.emailConcierge ?? false) ? "both" : "web-only");
   const { webPortal, emailConcierge, emailPull } = featuresForMode(deploymentMode);
-  if (emailPull && emailConcierge && c.conciergeLocalPart === pullLocalPart) {
-    throw new Error("The AI concierge address must differ from the myinbox address");
+  if (emailPull && !isServiceLocalPart(c.pullLocalPart)) {
+    throw new Error("pullLocalPart is required when email pull is enabled and must be a non-guessable local part (6-32 chars)");
+  }
+  if (emailConcierge && !isServiceLocalPart(c.conciergeLocalPart)) {
+    throw new Error("conciergeLocalPart is required when emailConcierge is enabled and must be a non-guessable local part (6-32 chars)");
+  }
+  if (emailPull && emailConcierge && c.conciergeLocalPart === c.pullLocalPart) {
+    throw new Error("The AI concierge address must differ from the email pull address");
   }
 
   const validWebDomain = webPortal
@@ -134,7 +139,8 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
       (c.webPush !== undefined && typeof c.webPush !== "boolean") ||
       (c.realtimeEvents !== undefined && typeof c.realtimeEvents !== "boolean") ||
       (c.manageSenderDmarc !== undefined && typeof c.manageSenderDmarc !== "boolean") ||
-      (c.conciergeLocalPart !== undefined && !isConciergeLocalPart(c.conciergeLocalPart)) ||
+      (c.pullLocalPart !== undefined && !isServiceLocalPart(c.pullLocalPart)) ||
+      (c.conciergeLocalPart !== undefined && !isServiceLocalPart(c.conciergeLocalPart)) ||
       (c.conciergeModelId !== undefined && !isBedrockModelId(c.conciergeModelId)) ||
       (c.conciergeFallbackModelId !== undefined && !isBedrockModelId(c.conciergeFallbackModelId)) ||
       (c.conciergeGuardrail !== undefined && typeof c.conciergeGuardrail !== "boolean") ||
@@ -163,7 +169,8 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     webPush: webPortal ? (c.webPush ?? false) : false,
     realtimeEvents: webPortal ? (c.realtimeEvents ?? true) : false,
     emailConcierge,
-    conciergeLocalPart: c.conciergeLocalPart ?? defaultConciergeLocalPart,
+    ...(emailPull && c.pullLocalPart ? { pullLocalPart: c.pullLocalPart } : { pullLocalPart: undefined }),
+    ...(emailConcierge && c.conciergeLocalPart ? { conciergeLocalPart: c.conciergeLocalPart } : { conciergeLocalPart: undefined }),
     conciergeModelMode,
     conciergeModelId: resolvedModels.primaryModelId,
     ...(resolvedModels.fallbackModelId ? { conciergeFallbackModelId: resolvedModels.fallbackModelId } : { conciergeFallbackModelId: undefined }),
@@ -300,9 +307,9 @@ export class MailboxStack extends Stack {
       MAIL_DOMAIN: c.mailDomain, SCHOOL_DOMAINS: JSON.stringify(c.schoolDomains),
       SYSTEMS: JSON.stringify(c.systems),
     };
-    const conciergeAddress = c.emailConcierge ? `${c.conciergeLocalPart}@${c.mailDomain}` : undefined;
-    const pullAddress = featuresForMode(c.deploymentMode).emailPull
-      ? `${pullLocalPart}@${c.mailDomain}` : undefined;
+    const conciergeAddress = c.emailConcierge && c.conciergeLocalPart ? `${c.conciergeLocalPart}@${c.mailDomain}` : undefined;
+    const pullAddress = featuresForMode(c.deploymentMode).emailPull && c.pullLocalPart
+      ? `${c.pullLocalPart}@${c.mailDomain}` : undefined;
     const verificationEnv = {
       EPHEMERAL_TABLE: ephemeral.tableName,
       ORIGIN: origin,
@@ -512,6 +519,7 @@ export class MailboxStack extends Stack {
       grantKeys(pull, durable, ["ConditionCheckItem"], ["WL#*", "ACCOUNT#*"]);
       grantKeys(pull, durable, ["UpdateItem"], ["ACCOUNT#*"]);
       grantKeys(pull, ephemeral, ["PutItem"], ["RATE#PULL#*", "PULL#*"]);
+      grantKeys(pull, ephemeral, ["UpdateItem"], ["RATE#PULL#MIN#*"]);
       messages.grant(pull, "dynamodb:Query");
       mac.grant(pull, "kms:GenerateMac");
       pull.addToRolePolicy(new iam.PolicyStatement({

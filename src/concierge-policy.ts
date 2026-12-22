@@ -25,7 +25,6 @@ export const defaultConciergeLimits: ConciergeLimits = {
   globalMaxTokensPerDay: 300_000,
 };
 
-export const defaultConciergeLocalPart = "helper";
 export const nova2ModelId = "us.amazon.nova-2-lite-v1:0";
 export const ergoModelId = "us.amazon.ergo-1.0";
 export const defaultConciergeModelId = ergoModelId;
@@ -56,7 +55,28 @@ export function resolveConciergeModels(
   };
 }
 
-const reservedLocalParts = new Set(["verify", "noreply", "no-reply", "postmaster", "abuse", "mailer-daemon"]);
+const reservedLocalParts = new Set([
+  "verify",
+  "noreply",
+  "no-reply",
+  "postmaster",
+  "abuse",
+  "mailer-daemon",
+  "helper",
+  "myinbox",
+  "inbox",
+  "help",
+  "support",
+  "admin",
+  "bot",
+  "ai",
+  "concierge",
+  "mail",
+  "pull",
+  "assistant",
+  "info",
+  "contact",
+]);
 const geoPrefixPattern = /^(us|eu|apac|global|us-gov|au|jp|ca)\.(.+)$/;
 
 export function supportsTemperature(modelId: string): boolean {
@@ -103,9 +123,11 @@ export function isGuardrailVersion(value: unknown): value is string {
   return typeof value === "string" && /^[1-9][0-9]{0,5}$/.test(value);
 }
 
-export function isConciergeLocalPart(value: unknown): value is string {
-  return typeof value === "string" && /^[a-z0-9][a-z0-9._-]{0,31}$/.test(value) && !reservedLocalParts.has(value);
+export function isServiceLocalPart(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9._-]{5,31}$/.test(value) && !reservedLocalParts.has(value);
 }
+
+export const isConciergeLocalPart = isServiceLocalPart;
 
 export function isBedrockModelId(value: unknown): value is string {
   return typeof value === "string" &&
@@ -229,6 +251,7 @@ export function admittedConciergeMail(
 ): AdmittedConciergeMail | undefined {
   const { mail, receipt } = message;
   const expectedRecipient = conciergeAddress.trim().toLowerCase();
+  if (!expectedRecipient || !expectedRecipient.includes("@")) return;
   if (
     receipt.spamVerdict?.status !== "PASS" ||
     receipt.virusVerdict?.status !== "PASS" ||

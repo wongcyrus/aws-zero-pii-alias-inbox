@@ -3,8 +3,8 @@ import { resolveNs } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { deploymentModes, featuresForMode, isDeploymentMode, parseConfig, pullLocalPart, type DeploymentMode } from "../infra/mailbox-stack.js";
-import { isConciergeModelMode, type ConciergeModelMode } from "../src/concierge-policy.js";
+import { deploymentModes, featuresForMode, isDeploymentMode, parseConfig, type DeploymentMode } from "../infra/mailbox-stack.js";
+import { isConciergeModelMode, isServiceLocalPart, type ConciergeModelMode } from "../src/concierge-policy.js";
 
 const region = "us-east-1";
 const stack = "StudentMailbox";
@@ -26,14 +26,20 @@ export function selectZone(domain: string, zones: Zone[]) {
   return zone.Id.replace(/^\/hostedzone\//, "");
 }
 
+export type QuickstartAddressOptions = {
+  pullLocalPart?: string;
+  conciergeLocalPart?: string;
+};
+
 export function quickstartConfig(
   domain: string,
   zoneId: string,
   mode: DeploymentMode = "web-only",
   modelMode?: ConciergeModelMode,
+  addresses?: QuickstartAddressOptions,
 ) {
   const mailDomain = `inbox.${domain}`;
-  const { webPortal, emailConcierge } = featuresForMode(mode);
+  const { webPortal, emailConcierge, emailPull } = featuresForMode(mode);
   return parseConfig({
     zoneId,
     zoneName: domain,
@@ -45,6 +51,8 @@ export function quickstartConfig(
     captchaProtection: webPortal,
     manageSenderDmarc: true,
     emailConcierge,
+    ...(emailPull && addresses?.pullLocalPart ? { pullLocalPart: addresses.pullLocalPart } : {}),
+    ...(emailConcierge && addresses?.conciergeLocalPart ? { conciergeLocalPart: addresses.conciergeLocalPart } : {}),
     ...(modelMode ? { conciergeModelMode: modelMode } : {}),
   });
 }
@@ -80,15 +88,21 @@ function describeStack(name: string) {
   }
 }
 
-async function deploy(domain: string, mode: DeploymentMode = "web-only", modelMode?: ConciergeModelMode) {
+async function deploy(
+  domain: string,
+  mode: DeploymentMode = "web-only",
+  modelMode?: ConciergeModelMode,
+  addresses?: QuickstartAddressOptions,
+) {
   const { Account: account } = aws<{ Account: string }>("sts", "get-caller-identity");
   if (!/^\d{12}$/.test(account)) throw new Error("AWS did not return a valid account ID.");
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
-  const config = quickstartConfig(domain, zoneId, mode, modelMode);
-  const pullAddress = featuresForMode(config.deploymentMode).emailPull
-    ? `${pullLocalPart}@${config.mailDomain}` : undefined;
-  const conciergeAddress = config.emailConcierge ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
+  const config = quickstartConfig(domain, zoneId, mode, modelMode, addresses);
+  const pullAddress = featuresForMode(config.deploymentMode).emailPull && config.pullLocalPart
+    ? `${config.pullLocalPart}@${config.mailDomain}` : undefined;
+  const conciergeAddress = config.emailConcierge && config.conciergeLocalPart
+    ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
   const { DelegationSet } = aws<{ DelegationSet: { NameServers: string[] } }>("route53", "get-hosted-zone", "--id", zoneId);
   const publicServers = await resolveNs(domain).catch(() => []);
   if (!isDeepStrictEqual(publicServers.map(dnsName).sort(), DelegationSet.NameServers.map(dnsName).sort())) {
@@ -161,6 +175,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const args = process.argv.slice(2);
   let mode: DeploymentMode = "web-only";
   let modelMode: ConciergeModelMode | undefined;
+  let pullLocalPart: string | undefined;
+  let conciergeLocalPart: string | undefined;
   const positional: string[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--mode") {
@@ -179,18 +195,35 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         process.exit();
       }
       modelMode = value;
+    } else if (args[i] === "--pull-local-part") {
+      const value = args[++i];
+      if (!isServiceLocalPart(value)) {
+        console.error("Invalid --pull-local-part value. Use a non-guessable local part (6-32 chars, not reserved).");
+        process.exitCode = 1;
+        process.exit();
+      }
+      pullLocalPart = value;
+    } else if (args[i] === "--concierge-local-part") {
+      const value = args[++i];
+      if (!isServiceLocalPart(value)) {
+        console.error("Invalid --concierge-local-part value. Use a non-guessable local part (6-32 chars, not reserved).");
+        process.exitCode = 1;
+        process.exit();
+      }
+      conciergeLocalPart = value;
     } else {
       positional.push(args[i]);
     }
   }
   const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
   if (positional.length !== 1 || !domain) {
-    console.error(`Usage: npm run deploy:mailbox -- example.edu [--mode ${deploymentModes}] [--model-mode nova2|ergo|nova2-ergo-fallback]`);
+    console.error(`Usage: npm run deploy:mailbox -- example.edu [--mode ${deploymentModes}] [--model-mode nova2|ergo|nova2-ergo-fallback] [--pull-local-part <name>] [--concierge-local-part <name>]`);
     process.exitCode = 1;
   } else {
     try {
-      quickstartConfig(domain, "ZEXAMPLE", mode, modelMode);
-      await deploy(domain, mode, modelMode);
+      const addresses = { pullLocalPart, conciergeLocalPart };
+      quickstartConfig(domain, "ZEXAMPLE", mode, modelMode, addresses);
+      await deploy(domain, mode, modelMode, addresses);
     } catch (error) {
       console.error(error instanceof Error && !("stderr" in error) && !("status" in error)
         ? error.message : "Deployment command failed. Check your AWS credentials, permissions, and the CDK terminal output.");

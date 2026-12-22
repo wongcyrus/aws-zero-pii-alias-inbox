@@ -1,19 +1,20 @@
 import type { SESEvent } from "aws-lambda";
 import { SendEmailCommand, SESv2Client } from "@aws-sdk/client-sesv2";
-import { QueryCommand } from "@aws-sdk/lib-dynamodb";
+import { QueryCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 import { emailKey, systemLabel } from "./allowlist.js";
 import { admittedConciergeMail } from "./concierge-policy.js";
 import { accountAliases, conflict, db, ephemeral, get, messages, state, transact } from "./db.js";
 import type { Account, Allowlisted } from "./db.js";
 import { defaultSystemId, digest, now } from "./policy.js";
 
-const address = process.env.PULL_ADDRESS!;
+const address = process.env.PULL_ADDRESS?.trim().toLowerCase() ?? "";
 const schoolDomains: string[] = JSON.parse(process.env.SCHOOL_DOMAINS ?? "[]");
 const ses = new SESv2Client({ maxAttempts: 1 });
 const configurationSet = process.env.SES_CONFIGURATION_SET;
 const cooldown = 60;
 const maxRequestAge = 120;
 const inboxLifetime = 900;
+const globalMaxPerMinute = 60;
 
 type PullMessage = {
   system?: string;
@@ -89,12 +90,31 @@ async function reserve(pk: string, account: Account, messageId: string, time: nu
   }
 }
 
+async function reserveGlobalMinuteSlot(time: number): Promise<boolean> {
+  const minute = Math.floor(time / 60);
+  try {
+    await db.send(new UpdateCommand({
+      TableName: ephemeral,
+      Key: { pk: `RATE#PULL#MIN#${minute}` },
+      UpdateExpression: "SET expiresAt = :expires ADD requests :one",
+      ConditionExpression: "attribute_not_exists(requests) OR requests < :limit",
+      ExpressionAttributeValues: { ":expires": (minute + 2) * 60, ":one": 1, ":limit": globalMaxPerMinute },
+    }));
+    return true;
+  } catch (error) {
+    if (conflict(error)) return false;
+    throw error;
+  }
+}
+
 async function processRequest(event: SESEvent) {
+  if (!address) return;
   const message = event.Records.length === 1 ? event.Records[0].ses : undefined;
   if (!message || message.receipt.dmarcVerdict?.status !== "PASS") return;
   const candidate = admittedConciergeMail(message, address, schoolDomains);
   const time = now();
   if (!candidate || candidate.received < time - maxRequestAge || candidate.received > time + 30) return;
+  if (!await reserveGlobalMinuteSlot(time)) return;
   const pk = await emailKey(candidate.fromEmail);
   const entry = await get<Allowlisted>(state, pk);
   const account = entry?.enabled ? await get<Account>(state, `ACCOUNT#${entry.id}`) : undefined;

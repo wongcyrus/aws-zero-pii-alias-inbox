@@ -3,14 +3,14 @@ import { test } from "node:test";
 import type { SESEvent } from "aws-lambda";
 import { GenerateMacCommand, KMSClient } from "@aws-sdk/client-kms";
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
-import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from "@aws-sdk/lib-dynamodb";
+import { DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand, UpdateCommand } from "@aws-sdk/lib-dynamodb";
 
 test("email pull activates an approved account and replies only to its authenticated school inbox", async (t) => {
   const domain = "students.example.edu";
   const schoolEmail = `student@${domain}`;
   const stranger = `stranger@${domain}`;
   const inboxDomain = "inbox.example.edu";
-  const address = `myinbox@${inboxDomain}`;
+  const address = `pull-7k4m2p@${inboxDomain}`;
   Object.assign(process.env, {
     PULL_ADDRESS: address, SCHOOL_DOMAINS: JSON.stringify([domain]), STATE_TABLE: "accounts",
     EPHEMERAL_TABLE: "ephemeral", MESSAGES_TABLE: "messages", MAC_KEY: "test-key",
@@ -26,11 +26,21 @@ test("email pull activates an approved account and replies only to its authentic
   const locks = new Map<string, number>();
   const sent: SendEmailCommand[] = [];
   let suspended = false;
-  t.mock.method(KMSClient.prototype, "send", async ({ input }: GenerateMacCommand) => ({
-    Mac: Buffer.from(Buffer.from(input.Message!).toString().endsWith(schoolEmail) ? "approved" : "unknown"),
-  }));
+  let fleetThrottle = false;
+  let kmsCalls = 0;
+  t.mock.method(KMSClient.prototype, "send", async ({ input }: GenerateMacCommand) => {
+    kmsCalls++;
+    return {
+      Mac: Buffer.from(Buffer.from(input.Message!).toString().endsWith(schoolEmail) ? "approved" : "unknown"),
+    };
+  });
   t.mock.method(SESv2Client.prototype, "send", async (command: SendEmailCommand) => { sent.push(command); return {}; });
-  t.mock.method(DynamoDBDocumentClient.prototype, "send", async (command: GetCommand | TransactWriteCommand | QueryCommand) => {
+  t.mock.method(DynamoDBDocumentClient.prototype, "send", async (command: GetCommand | TransactWriteCommand | QueryCommand | UpdateCommand) => {
+    if (command instanceof UpdateCommand) {
+      assert.match(String(command.input.Key?.pk), /^RATE#PULL#MIN#\d+$/);
+      if (fleetThrottle) throw Object.assign(new Error(), { name: "ConditionalCheckFailedException" });
+      return {};
+    }
     if (command instanceof GetCommand) {
       const pk = command.input.Key?.pk;
       return { Item: pk === `WL#v1#${Buffer.from("approved").toString("base64url")}`
@@ -84,6 +94,14 @@ test("email pull activates an approved account and replies only to its authentic
   assert.ok(body.includes(alias) && body.includes("123456") && body.includes("https://login.example.org/verify"));
   assert.doesNotMatch(body, /expired-code|wrong-alias-code/);
   assert.ok(reply.Content?.Simple?.Headers?.some(h => h.Name === "Auto-Submitted" && h.Value === "auto-replied"));
+  assert.ok(reply.Content?.Simple?.Headers?.some(h => h.Name === "Precedence" && h.Value === "auto_reply"));
+
+  // Pre-KMS fleet circuit breaker blocks before calling KMS
+  const kmsBefore = kmsCalls;
+  fleetThrottle = true;
+  await handler(event(schoolEmail, "flood-message"));
+  assert.equal(kmsCalls, kmsBefore, "fleet circuit breaker must stop flood before KMS GenerateMac");
+  fleetThrottle = false;
 
   await handler(event(schoolEmail, "another-message"));
   clock += 61;

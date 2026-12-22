@@ -134,9 +134,15 @@ test("stack gates staff imports with IAM and validates inbound mail before stagi
 
 test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, and isolated from MailProcessor", () => {
   const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const conciergeLocalPart = "ask-9q3w8n";
   const synth = (emailConcierge: boolean) => Template.fromStack(new MailboxStack(new App(), "ConciergeMailbox", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: emailConcierge ? "both" : "web-only", emailConcierge }),
+    config: parseConfig({
+      ...raw,
+      deploymentMode: emailConcierge ? "both" : "web-only",
+      emailConcierge,
+      ...(emailConcierge ? { conciergeLocalPart } : {}),
+    }),
   }));
 
   // Disabled by default
@@ -151,11 +157,11 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
   on.resourceCountIs("AWS::SES::ReceiptRule", 2);
   const studentOn = Object.entries(on.findResources("AWS::Lambda::Function"))
     .find(([id]) => id.startsWith("StudentApi"))?.[1];
-  assert.equal(studentOn?.Properties.Environment.Variables.CONCIERGE_ADDRESS, "helper@inbox.example.edu");
+  assert.equal(studentOn?.Properties.Environment.Variables.CONCIERGE_ADDRESS, `${conciergeLocalPart}@inbox.example.edu`);
   on.hasResourceProperties("AWS::SES::ReceiptRule", {
     Rule: Match.objectLike({
       Name: "student-mailbox-concierge",
-      Recipients: ["helper@inbox.example.edu"],
+      Recipients: [`${conciergeLocalPart}@inbox.example.edu`],
       ScanEnabled: true,
       TlsPolicy: "Require",
     }),
@@ -185,7 +191,7 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
   // Also supports all 3 conciergeModelMode options: nova2, ergo, and nova2-ergo-fallback
   const novaTemplate = Template.fromStack(new MailboxStack(new App(), "ConciergeNovaMailbox", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeModelMode: "nova2" }),
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeLocalPart, conciergeModelMode: "nova2" }),
   }));
   const novaPolicy = Object.entries(novaTemplate.findResources("AWS::IAM::Policy"))
     .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
@@ -199,7 +205,7 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
 
   const fallbackTemplate = Template.fromStack(new MailboxStack(new App(), "ConciergeFallbackMailbox", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true }, undefined, "nova2-ergo-fallback"),
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeLocalPart }, undefined, "nova2-ergo-fallback"),
   }));
   const fallbackPolicy = Object.entries(fallbackTemplate.findResources("AWS::IAM::Policy"))
     .find(([id]) => id.startsWith("ConciergeProcessorServiceRoleDefaultPolicy"))?.[1];
@@ -237,10 +243,11 @@ test("Email Concierge is opt-in, least-privilege scoped to Bedrock model ARNs, a
 
 test("deploymentMode supports concierge-only (no WAF/CloudFront/SecretsManager), web-only, and both", () => {
   const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const conciergeLocalPart = "ask-9q3w8n";
   const { webDomain: _omitted, ...noWebDomain } = raw;
 
   // concierge-only works without webDomain and strips all web/WAF fixed-cost resources
-  const conciergeOnlyConfig = parseConfig({ ...noWebDomain, deploymentMode: "concierge-only", emailConcierge: true, captchaProtection: true, webPush: true });
+  const conciergeOnlyConfig = parseConfig({ ...noWebDomain, deploymentMode: "concierge-only", emailConcierge: true, conciergeLocalPart, captchaProtection: true, webPush: true });
   assert.equal(conciergeOnlyConfig.webPortal, false);
   assert.equal(conciergeOnlyConfig.emailConcierge, true);
   assert.equal(conciergeOnlyConfig.captchaProtection, false);
@@ -258,25 +265,26 @@ test("deploymentMode supports concierge-only (no WAF/CloudFront/SecretsManager),
   conciergeTemplate.resourceCountIs("AWS::S3::Bucket", 1); // RawStaging only
   conciergeTemplate.resourceCountIs("AWS::SES::ReceiptRule", 2);
   conciergeTemplate.hasOutput("DeploymentMode", { Value: "concierge-only" });
-  conciergeTemplate.hasOutput("ConciergeAddress", { Value: "helper@inbox.example.edu" });
+  conciergeTemplate.hasOutput("ConciergeAddress", { Value: `${conciergeLocalPart}@inbox.example.edu` });
 
   // CLI override (-c mode=concierge-only) works even on a config that has web-only set
-  const overridden = parseConfig({ ...raw, deploymentMode: "web-only", captchaProtection: true }, "concierge-only");
+  const overridden = parseConfig({ ...raw, deploymentMode: "web-only", conciergeLocalPart, captchaProtection: true }, "concierge-only");
   assert.equal(overridden.deploymentMode, "concierge-only");
   assert.equal(overridden.webPortal, false);
   assert.equal(overridden.emailConcierge, true);
 
   // Conflicting JSON flags are rejected
-  assert.throws(() => parseConfig({ ...raw, deploymentMode: "web-only", emailConcierge: true }));
+  assert.throws(() => parseConfig({ ...raw, deploymentMode: "web-only", emailConcierge: true, conciergeLocalPart }));
   assert.throws(() => parseConfig({ ...raw, deploymentMode: "both", emailConcierge: false }));
   assert.throws(() => parseConfig({ ...noWebDomain, deploymentMode: "web-only" }));
 });
 
 test("Concierge provisions an immutable Bedrock Guardrail by default, scopes ApplyGuardrail IAM, and rejects DRAFT", () => {
   const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
+  const conciergeLocalPart = "ask-9q3w8n";
   const withGuardrail = Template.fromStack(new MailboxStack(new App(), "ConciergeGuardrailStack", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "concierge-only", emailConcierge: true }),
+    config: parseConfig({ ...raw, deploymentMode: "concierge-only", emailConcierge: true, conciergeLocalPart }),
   }));
 
   withGuardrail.resourceCountIs("AWS::Bedrock::Guardrail", 1);
@@ -311,21 +319,21 @@ test("Concierge provisions an immutable Bedrock Guardrail by default, scopes App
   // Can opt out cleanly
   const withoutGuardrail = Template.fromStack(new MailboxStack(new App(), "ConciergeNoGuardrailStack", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "concierge-only", emailConcierge: true, conciergeGuardrail: false }),
+    config: parseConfig({ ...raw, deploymentMode: "concierge-only", emailConcierge: true, conciergeLocalPart, conciergeGuardrail: false }),
   }));
   withoutGuardrail.resourceCountIs("AWS::Bedrock::Guardrail", 0);
   withoutGuardrail.resourceCountIs("AWS::Bedrock::GuardrailVersion", 0);
 
   // Rejects mutable DRAFT or half-specified guardrail config
-  assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeGuardrailId: "abc12345def", conciergeGuardrailVersion: "DRAFT" }));
-  assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeGuardrailId: "abc12345def" }));
+  assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeLocalPart, conciergeGuardrailId: "abc12345def", conciergeGuardrailVersion: "DRAFT" }));
+  assert.throws(() => parseConfig({ ...raw, emailConcierge: true, conciergeLocalPart, conciergeGuardrailId: "abc12345def" }));
 });
 
 test("SES Configuration Set routes bounces and complaints to Zero-PII FeedbackProcessor with least-privilege IAM", () => {
   const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
   const template = Template.fromStack(new MailboxStack(new App(), "FeedbackStack", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true }),
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeLocalPart: "ask-9q3w8n" }),
   }));
 
   template.resourceCountIs("AWS::SES::ConfigurationSet", 1);
@@ -372,7 +380,7 @@ test("AppSync Events provisions IAM-only publish, Lambda-authorized per-account 
   const raw = JSON.parse(readFileSync("mailbox.config.example.json", "utf8"));
   const webTemplate = Template.fromStack(new MailboxStack(new App(), "RealtimeWebStack", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true }),
+    config: parseConfig({ ...raw, deploymentMode: "both", emailConcierge: true, conciergeLocalPart: "ask-9q3w8n" }),
   }));
 
   webTemplate.resourceCountIs("AWS::AppSync::Api", 1);
@@ -404,7 +412,7 @@ test("AppSync Events provisions IAM-only publish, Lambda-authorized per-account 
   const { webDomain: _omitted, ...noWeb } = raw;
   const conciergeOnly = Template.fromStack(new MailboxStack(new App(), "RealtimeConciergeOnlyStack", {
     env: { account: "111111111111", region: "us-east-1" },
-    config: parseConfig({ ...noWeb, deploymentMode: "concierge-only", emailConcierge: true }),
+    config: parseConfig({ ...noWeb, deploymentMode: "concierge-only", emailConcierge: true, conciergeLocalPart: "ask-9q3w8n" }),
   }));
   conciergeOnly.resourceCountIs("AWS::AppSync::Api", 0);
   conciergeOnly.resourceCountIs("AWS::AppSync::ChannelNamespace", 0);

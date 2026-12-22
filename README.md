@@ -2,9 +2,9 @@
 
 ![AWS Zero-PII Alias Inbox logo](web/logo.svg)
 
-A verification inbox built on Amazon Simple Email Service (Amazon SES). Give each classroom service a different random alias instead of your school address. Students can retrieve short-lived verification messages through a passkey-protected web inbox or by emailing `myinbox@<mailDomain>`. An optional AI helper uses a separate address. Staff manage aliases, rotation, and encrypted offline disaster recovery.
+A verification inbox built on Amazon Simple Email Service (Amazon SES). Give each classroom service a different random alias instead of your school address. Students can retrieve short-lived verification messages through a passkey-protected web inbox or by emailing a configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`). An optional AI helper uses a separate configured address (`<conciergeLocalPart>@<mailDomain>`). Staff manage aliases, rotation, and encrypted offline disaster recovery.
 
-Amazon SES receives mail sent to an alias and sends invitations, sign-in codes, rotation notices, and alias copies to approved addresses. When `emailConcierge: true` is enabled, users can also email the deployment's assistant address (default `helper@<mailDomain>`) directly from their school inbox to retrieve their aliases or recent verification codes without logging into the web portal—while never storing their real email address.
+Amazon SES receives mail sent to an alias and sends invitations, sign-in codes, rotation notices, and alias copies to approved addresses. When `emailConcierge: true` is enabled, users can also email the deployment's configured assistant address (`<conciergeLocalPart>@<mailDomain>`, required with no guessable default) directly from their school inbox to retrieve their aliases or recent verification codes without logging into the web portal—while never storing their real email address.
 
 Enrollment is administrator-managed: administrators import approved email addresses and invite users. The system processes those addresses during upload and verification, but the application database stores a KMS-generated HMAC instead of the address.
 
@@ -45,12 +45,12 @@ Choose which user interface(s) to deploy using `deploymentMode` in `mailbox.conf
 
 | `deploymentMode` | Provisioned user interface(s) | Required config settings | Fixed monthly baseline (Zero Free Tier) |
 | :--- | :--- | :--- | ---: |
-| `pull-only` | **Email pull only** (no student web portal, WAF, Web Push, AppSync, or Bedrock) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders` (`webDomain` optional) | See [costs](docs/costs.md); core services still incur charges |
-| `email-only` | **Email pull + AI concierge** (separate addresses; no student web portal or WAF) | Same as `pull-only` | See [costs](docs/costs.md); Bedrock usage is additional |
-| `concierge-only` | **AI Email Concierge only** | Same as `pull-only` | See [costs](docs/costs.md) |
-| `web-only` | **Web portal only** (passkeys, optional email OTP, WAF, CloudFront) | All core settings above **+ `webDomain`** | See [costs](docs/costs.md) |
-| `both` | **Web portal + AI Email Concierge** | All core settings above **+ `webDomain`** | See [costs](docs/costs.md) |
-| `all` | **Web portal + `myinbox` + AI Email Concierge**, sharing the same aliases | All core settings above **+ `webDomain`** | See [costs](docs/costs.md) |
+| `pull-only` | **Email pull only** (no student web portal, WAF, Web Push, AppSync, or Bedrock) | `zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`, **`pullLocalPart`** (`webDomain` optional) | See [costs](docs/costs.md); core services still incur charges |
+| `email-only` | **Email pull + AI concierge** (separate addresses; no student web portal or WAF) | Core settings **+ `pullLocalPart` + `conciergeLocalPart`** (must differ) | See [costs](docs/costs.md); Bedrock usage is additional |
+| `concierge-only` | **AI Email Concierge only** | Core settings **+ `conciergeLocalPart`** | See [costs](docs/costs.md) |
+| `web-only` | **Web portal only** (passkeys, optional email OTP, WAF, CloudFront) | Core settings **+ `webDomain`** | See [costs](docs/costs.md) |
+| `both` | **Web portal + AI Email Concierge** | Core settings **+ `webDomain` + `conciergeLocalPart`** | See [costs](docs/costs.md) |
+| `all` | **Web portal + email pull + AI Email Concierge**, sharing the same aliases | Core settings **+ `webDomain` + `pullLocalPart` + `conciergeLocalPart`** | See [costs](docs/costs.md) |
 
 **Prerequisites:**
 - Deploy in `us-east-1` with an existing public Route 53 hosted zone delegated for `zoneName`.
@@ -64,12 +64,12 @@ With Node.js 22+, AWS CLI v2, `npm ci` already run, and an authenticated deploym
 
 ```sh
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu
-# Or choose a deployment mode:
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only --model-mode ergo
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both --model-mode nova2-ergo-fallback
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode all
+# Or choose a deployment mode (non-guessable 6-32 char local parts are required with no defaults):
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only --pull-local-part pull-7k4m2p
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only --model-mode ergo --concierge-local-part ask-9q3w8n
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both --model-mode nova2-ergo-fallback --concierge-local-part ask-9q3w8n
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode all --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
 ```
 
 In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://mailbox.example.edu` with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`.
@@ -89,7 +89,7 @@ npx cdk deploy -c config=mailbox.config.json -c mode=pull-only
 The cutover removes the student website and push registrations, if present. Use `-c mode=email-only` instead to keep the AI concierge at its separate address. Both modes keep the existing accounts, aliases, staff API, and verification message table. Verify the active SES rule set and make sure no earlier shared rule stages or intercepts mail for the inbox domain. Use the `PullAddress` stack output to tell students where to write.
 
 1. Staff imports addresses and reserves aliases using the existing roster CLI. `--invite` is optional; it sends instructions instead of a web enrollment link.
-2. A student sends an email from their approved school inbox to `myinbox@<mailDomain>` (`PullAddress`). No subject or command is needed. The first authenticated request activates their reserved aliases. In `email-only` or `all`, questions go to the separate `ConciergeAddress`.
+2. A student sends an email from their approved school inbox to the configured `PullAddress` (`<pullLocalPart>@<mailDomain>`). No subject or command is needed. The first authenticated request activates their reserved aliases. In `email-only` or `all`, questions go to the separate `ConciergeAddress`.
 3. The reply lists active aliases and up to ten recent, unexpired verification codes or approved links. Verification mail expires after 15 minutes. Incoming service mail never triggers a reply to a student; they must send a new pull request to retrieve it.
 
 The pull request body is never staged or read. The address from the authenticated request is used in memory for the keyed roster lookup and sent to SES as the reply recipient; `Reply-To` is ignored. Unknown, revoked, suppressed, automated, and throttled requests receive no reply. Requests are limited to one reply attempt per account per minute. If a reply fails, wait a minute and send a new request. In pull-only mode, new service-message records retain only the extracted verification fields and routing metadata, not the raw subject or body. Existing messages may retain their former fields until expiry. Replies remain in the school's mailbox under its retention policy; SES may also retain bounce or complaint suppression records.
@@ -133,7 +133,7 @@ Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"
 - **`nova2`**: **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`)
 - **`nova2-ergo-fallback`**: Tries **Amazon Nova 2 Lite** first and automatically escalates to **Amazon Ergo 1.0** whenever Nova 2 Lite **cannot answer the request** (invokes `escalate_to_advanced_model`, returns an empty/inability reply detected by `modelCannotAnswer()`, hits `maxTokens`/`limitTurns`/`contentFiltered`, or fails tool validation) or encounters throttling/runtime error—before falling back to the `$0` deterministic summary, with IAM scoped strictly to those two models.
 
-- **Dynamic pre-login UI:** When enabled, `GET /api/config` exposes the deployment's `conciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, default `helper@<mailDomain>`) and the sign-in page automatically renders a **Prefer not to sign in? Use Email Assistant** card with Copy and Compose buttons—no hardcoded domains in `web/`.
+- **Dynamic pre-login UI & zero-fallback addressing:** When enabled, `conciergeLocalPart` must be explicitly configured (6–32 chars; common/reserved names like `helper`, `myinbox`, `admin`, `support`, `verify` are rejected with zero fallback). `GET /api/config` exposes the deployment's configured `conciergeAddress` (`<conciergeLocalPart>@<mailDomain>`) and the sign-in page automatically renders a **Prefer not to sign in? Use Email Assistant** card with Copy and Compose buttons—no hardcoded domains in `web/`.
 - **Anti-spoofing & loop protection:** A lightweight 18 KB `ConciergeAdmission` Lambda requires `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, `virusVerdict === "PASS"`, exact `schoolDomains` match, strict `Return-Path === From` envelope alignment (with enterprise BATV normalization), and rejects `Auto-Submitted` / `Precedence` loop headers—working cleanly even when institutional domains publish `DMARC p=none` (`dmarcVerdict: GRAY`). Replies go strictly to the verified `From` address (`Reply-To` is ignored).
 - **Zero-PII, Bedrock Guardrails & prompt-injection isolation:** The sender's school email exists only in Lambda RAM to compute `WL#v1#HMAC_KMS(fromEmail)` → opaque `account.id`, is scrubbed from subject/body before calling Strands, and staged raw MIME in S3 is deleted in `finally`. Server-bound read-only Zod tools (`list_my_aliases`, `get_recent_messages`, `get_service_help`, plus `escalate_to_advanced_model` in fallback mode) bind `account.id` in closure and never accept user identifiers from the model. By default (`conciergeGuardrail: true`, `$0` fixed idle cost), CDK provisions an immutable **Amazon Bedrock Guardrail** (`PROMPT_ATTACK: HIGH`, content filters, plus Denied Topics blocking coding/homework and general chat/translation) wired natively into Strands `BedrockModel.guardrailConfig` (`trace: "disabled"`, least-privilege `bedrock:ApplyGuardrail`), paired with a strict scope-lock system prompt so off-topic abuse is refused and never escalated across models. Allowlisted `pending` accounts auto-activate on their first authenticated email. See [docs/architecture.md](docs/architecture.md#ai-email-concierge-agent-design--defense-in-depth-protection) for the full agent design diagram and threat-to-control matrix.
 - **Rate & token limits (with `$0` non-LLM fallbacks):** Tunable via `conciergeLimits` in `mailbox.config.json`:
