@@ -109,7 +109,8 @@ export async function processMail(event: SESEvent) {
             ?? "";
           const display = mailDisplay(parsed.subject, bodyText);
           const { code, link } = extractSecrets(bodyText, links(parsed.html), record.sender);
-          if ((display.subject || display.body || code || link) && expiresAt > now()) {
+          const verificationOnly = process.env.PULL_VERIFICATION_ONLY === "true";
+          if ((code || link || (!verificationOnly && (display.subject || display.body))) && expiresAt > now()) {
             try {
               await transact([
                 { ConditionCheck: {
@@ -120,7 +121,7 @@ export async function processMail(event: SESEvent) {
                   pk: account.id, sk: `${record.received}#${record.messageId}`, label: record.sender.label,
                   system: target.system, recipient: record.alias, expiresAt,
                   ...(target.retiring ? { retiring: true } : {}),
-                  ...display,
+                  ...(verificationOnly ? {} : display),
                   ...(code ? { code } : {}), ...(link ? { link } : {}),
                 }, ConditionExpression: "attribute_not_exists(pk)" } },
               ]);

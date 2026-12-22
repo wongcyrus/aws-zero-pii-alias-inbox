@@ -5,6 +5,7 @@
 - [Passkey and email code sign-in](#passkey-and-email-code-sign-in)
 - [Admin-only roster export](#admin-only-roster-export)
 - [Inbound mail and expiry](#inbound-mail-and-expiry)
+- [Deterministic email retrieval](#deterministic-email-retrieval)
 - [Zero-PII AI Email Concierge (opt-in)](#zero-pii-ai-email-concierge-opt-in)
 - [AI Email Concierge agent design & defense-in-depth protection](#ai-email-concierge-agent-design--defense-in-depth-protection)
 
@@ -12,7 +13,7 @@
 
 The site, staff API, inbound verification email, and opt-in AI Email Concierge have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
 
-Use `deploymentMode` (`"concierge-only"`, `"web-only"`, or `"both"`, or CLI override `-c mode=...`) to deploy only the planes you need: `concierge-only` omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, Secrets Manager, and Web Push completely (cutting fixed baseline cost to `$1.80/month` with zero Free Tier).
+Choose a [deployment mode](../README.md#deployment-modes--required-settings) in the config or with `-c mode=...`. `pull-only`, `email-only`, and `concierge-only` omit the browser path, including CloudFront, WAF, the student HTTP API, and Web Push. Only `email-only` exposes both `myinbox` and the AI helper without the web app. The staff API and per-system alias pipeline remain in every mode.
 
 ```mermaid
 flowchart LR
@@ -145,6 +146,14 @@ flowchart TD
 For accepted verification email, the inbox displays the subject and a bounded plain-text body (converted via `mailparser` and `html-to-text`), not the raw MIME, rendered HTML, or attachments. Only approved extracted links are clickable. The API enforces the 15-minute cutoff even if physical deletion has not run yet. DynamoDB TTL and the S3 lifecycle policy provide fallback cleanup.
 
 For **outbound SES bounce and complaint handling**, every outbound send uses a dedicated `SendingConfigurationSet` (`BOUNCES_AND_COMPLAINTS` suppression) that streams `BOUNCE` and `COMPLAINT` events over a TLS-only SNS topic (`SendingFeedbackTopic`) to `FeedbackProcessor`. On permanent bounces (ignoring transient soft bounces) or complaints, `FeedbackProcessor` hashes the recipient in RAM via `KMS GenerateMac`, sets `mailSuppressed = true` on the opaque `ACCOUNT#<id>` (with zero IAM access to `ALIAS#*`), and drops the raw payload—immediately stopping future outbound sends and Bedrock concierge calls until an admin runs `--unsuppress`.
+
+## Deterministic email retrieval
+
+In `pull-only` and `email-only`, students email `myinbox@<mailDomain>` from their approved school inbox. A dedicated SES receipt rule invokes `EmailPull` synchronously with metadata only: no S3 action, body parsing, or Bedrock invocation on this request path. SES must report DMARC, SPF, spam, and virus `PASS`, with no DKIM `FAIL`; the envelope sender must match the normalized `From`. Automated and bulk requests are ignored.
+
+The Lambda hashes the sender with KMS and checks the enabled roster entry and account. The first valid request activates a pending account. A DynamoDB transaction reserves one reply attempt per account per minute and deduplicates repeat processing of the same SES delivery. The reply goes only to the matched school address, never to `Reply-To`. It lists active aliases and up to ten unexpired codes or approved links for them. Mail arriving at an alias never triggers this reply.
+
+`pull-only` stores only extracted verification fields and routing metadata for new service messages after temporary MIME staging. `email-only` also keeps bounded service-message text for the distinct AI helper, but the `myinbox` query does not read that text. The app does not store the pull request or the raw school address in its database; the delivered reply remains in the school mailbox and SES may maintain suppression records.
 
 ## Zero-PII AI Email Concierge (opt-in)
 

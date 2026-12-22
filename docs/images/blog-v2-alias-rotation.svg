@@ -1,0 +1,163 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-labelledby="rot-title rot-desc">
+  <title id="rot-title">Per-Service Random Aliases and Graceful Alias Rotation</title>
+  <desc id="rot-desc">Two-panel diagram. Panel 1 shows staff enrolling a school email address, KMS HMAC roster lookup linking to one internal account, and independent per-service random aliases not derived from the HMAC exposing a different address to each external service. Panel 2 shows the rotation timeline for one service: a new alias is minted, both old and new aliases remain active during a configurable grace window, and at cutover the old alias is tombstoned while other services remain unchanged.</desc>
+
+  <defs>
+    <style>
+      .font { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+      .h1 { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .sub { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .panel-hdr { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .box-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .box-txt { font-size: 11.5px; font-weight: 500; fill: #334155; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; font-weight: 700; }
+      .badge { font-size: 11px; font-weight: 700; }
+      .note { font-size: 11.5px; font-weight: 500; fill: #475569; }
+    </style>
+
+    <marker id="r-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4338CA"/>
+    </marker>
+    <marker id="r-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0D9488"/>
+    </marker>
+    <marker id="r-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="660" rx="14" fill="#F8FAFC"/>
+  <rect x="8" y="8" width="1184" height="644" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="font h1">Per-Service Random Aliases &amp; Graceful Single-Service Rotation</text>
+  <text x="36" y="65" class="font sub">KMS HMAC links a school inbox to one internal account; independent random aliases isolate and rotate individual services</text>
+
+  <!-- ==================== PANEL 1: ENROLLMENT & RANDOM ALIASES ==================== -->
+  <rect x="32" y="88" width="556" height="544" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
+  <rect x="48" y="102" width="356" height="28" rx="6" fill="#E2E8F0"/>
+  <text x="62" y="121" class="font panel-hdr">1. Roster Lookup &amp; Per-Service Random Aliases</text>
+
+  <!-- Staff Enrollment -->
+  <rect x="52" y="148" width="218" height="74" rx="9" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8"/>
+  <text x="66" y="173" class="font box-title" fill="#1E1B4B">Staff Enrolls Student</text>
+  <text x="66" y="192" class="font box-txt" fill="#312E81">School address input:</text>
+  <text x="66" y="209" class="mono" fill="#4338CA">School address</text>
+
+  <line x1="270" y1="185" x2="306" y2="185" stroke="#4338CA" stroke-width="2.2" marker-end="url(#r-indigo)"/>
+
+  <!-- HMAC Roster Lookup -->
+  <rect x="310" y="148" width="258" height="74" rx="9" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8"/>
+  <text x="324" y="173" class="font box-title" fill="#1E1B4B">KMS HMAC Roster Lookup</text>
+  <text x="324" y="192" class="font box-txt" fill="#312E81">Keyed HMAC token only</text>
+  <text x="324" y="209" class="font box-txt" fill="#4338CA">Zero plaintext email stored</text>
+
+  <!-- Arrow down to Internal Account -->
+  <path d="M 439 222 L 439 246 L 310 246 L 310 264" fill="none" stroke="#4338CA" stroke-width="2" marker-end="url(#r-indigo)"/>
+
+  <!-- One Internal Account -->
+  <rect x="106" y="268" width="408" height="76" rx="10" fill="#ECFEFF" stroke="#0D9488" stroke-width="2"/>
+  <text x="310" y="295" text-anchor="middle" class="font box-title" fill="#134E4A">One Internal Account (acct_8f3c...)</text>
+  <text x="310" y="315" text-anchor="middle" class="font box-txt" fill="#115E59">Generates &amp; stores random per-service alias tokens</text>
+  <text x="310" y="332" text-anchor="middle" class="font box-txt" fill="#0F766E">Mapped in verification store — never computed from HMAC</text>
+
+  <!-- Explicit Non-Derivation Callout -->
+  <rect x="76" y="360" width="468" height="30" rx="15" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5"/>
+  <text x="310" y="379" text-anchor="middle" class="font badge" fill="#92400E">RANDOM ALIASES — NOT DERIVED FROM KMS HMAC</text>
+
+  <!-- Fan-out to 3 services -->
+  <path d="M 310 390 L 310 412 M 132 412 L 488 412 M 132 412 L 132 432 M 310 412 L 310 432 M 488 412 L 488 432" fill="none" stroke="#0D9488" stroke-width="1.8"/>
+  <line x1="132" y1="426" x2="132" y2="436" stroke="#0D9488" stroke-width="1.8" marker-end="url(#r-teal)"/>
+  <line x1="310" y1="426" x2="310" y2="436" stroke="#0D9488" stroke-width="1.8" marker-end="url(#r-teal)"/>
+  <line x1="488" y1="426" x2="488" y2="436" stroke="#0D9488" stroke-width="1.8" marker-end="url(#r-teal)"/>
+
+  <!-- Service A -->
+  <rect x="52" y="440" width="160" height="106" rx="9" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.8"/>
+  <text x="132" y="466" text-anchor="middle" class="font box-title">Service A</text>
+  <text x="132" y="486" text-anchor="middle" class="font box-txt">Sees random alias:</text>
+  <rect x="64" y="496" width="136" height="24" rx="5" fill="#F0FDFA"/>
+  <text x="132" y="512" text-anchor="middle" class="mono" fill="#0F766E">k9p4x2@alias</text>
+  <text x="132" y="536" text-anchor="middle" class="font box-txt" fill="#0D9488">Math tool</text>
+
+  <!-- Service B -->
+  <rect x="230" y="440" width="160" height="106" rx="9" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>
+  <text x="310" y="466" text-anchor="middle" class="font box-title">Service B</text>
+  <text x="310" y="486" text-anchor="middle" class="font box-txt">Sees random alias:</text>
+  <rect x="242" y="496" width="136" height="24" rx="5" fill="#F0F9FF"/>
+  <text x="310" y="512" text-anchor="middle" class="mono" fill="#0369A1">m7t3w8@alias</text>
+  <text x="310" y="536" text-anchor="middle" class="font box-txt" fill="#0284C7">Coding lab</text>
+
+  <!-- Service C -->
+  <rect x="408" y="440" width="160" height="106" rx="9" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.8"/>
+  <text x="488" y="466" text-anchor="middle" class="font box-title">Service C</text>
+  <text x="488" y="486" text-anchor="middle" class="font box-txt">Sees random alias:</text>
+  <rect x="420" y="496" width="136" height="24" rx="5" fill="#F0F9FF"/>
+  <text x="488" y="512" text-anchor="middle" class="mono" fill="#0369A1">v2q8n5@alias</text>
+  <text x="488" y="536" text-anchor="middle" class="font box-txt" fill="#0284C7">Design app</text>
+
+  <!-- Panel 1 Footer Note -->
+  <rect x="52" y="562" width="516" height="52" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="68" y="584" class="font note">• Prevents email-address correlation across services via distinct random strings.</text>
+  <text x="68" y="602" class="font note">• Scope note: addresses email identifier reuse only (not IP, browser, or device signals).</text>
+
+  <!-- ==================== PANEL 2: ROTATION TIMELINE ==================== -->
+  <rect x="612" y="88" width="556" height="544" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
+  <rect x="628" y="102" width="388" height="28" rx="6" fill="#E2E8F0"/>
+  <text x="642" y="121" class="font panel-hdr">2. Service A Rotation Timeline &amp; Grace Cutover</text>
+
+  <!-- Timeline Axis -->
+  <line x1="636" y1="184" x2="1144" y2="184" stroke="#334155" stroke-width="2" marker-end="url(#r-slate)"/>
+
+  <!-- Phase dividers -->
+  <line x1="770" y1="154" x2="770" y2="544" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <line x1="984" y1="154" x2="984" y2="544" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="5,4"/>
+
+  <!-- Phase Labels -->
+  <text x="702" y="162" text-anchor="middle" class="font badge" fill="#334155">BEFORE ROTATION</text>
+  <rect x="782" y="146" width="190" height="26" rx="13" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/>
+  <text x="877" y="163" text-anchor="middle" class="font badge" fill="#92400E">CONFIGURABLE GRACE</text>
+  <rect x="996" y="146" width="144" height="26" rx="13" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.2"/>
+  <text x="1068" y="163" text-anchor="middle" class="font badge" fill="#991B1B">AT CUTOVER</text>
+
+  <circle cx="770" cy="184" r="5" fill="#059669"/>
+  <text x="770" y="203" text-anchor="middle" class="font box-txt" fill="#065F46">Mint new alias</text>
+
+  <circle cx="984" cy="184" r="5" fill="#DC2626"/>
+  <text x="984" y="203" text-anchor="middle" class="font box-txt" fill="#991B1B">Grace expires</text>
+
+  <!-- Track 1: New Alias (Service A) -->
+  <text x="636" y="234" class="font box-title" fill="#064E3B">Service A — New Alias (r4z9b1@alias)</text>
+  <rect x="770" y="244" width="374" height="68" rx="9" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
+  <text x="786" y="271" class="font box-title" fill="#064E3B">New Alias Minted &amp; Active</text>
+  <text x="786" y="291" class="font box-txt" fill="#065F46">Accepts codes during grace and after cutover</text>
+
+  <!-- Track 2: Old Alias (Service A) -->
+  <text x="636" y="344" class="font box-title" fill="#78350F">Service A — Old Alias (k9p4x2@alias)</text>
+  <!-- Pre-rotation active -->
+  <rect x="636" y="354" width="134" height="72" rx="8" fill="#ECFDF5" stroke="#059669" stroke-width="1.8"/>
+  <text x="703" y="385" text-anchor="middle" class="font badge" fill="#065F46">ACTIVE</text>
+  <text x="703" y="404" text-anchor="middle" class="font box-txt" fill="#047857">Current alias</text>
+
+  <!-- Grace window active -->
+  <rect x="774" y="354" width="206" height="72" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>
+  <text x="877" y="382" text-anchor="middle" class="font badge" fill="#92400E">OLD + NEW ACTIVE</text>
+  <text x="877" y="401" text-anchor="middle" class="font box-txt" fill="#78350F">Dual-active grace window</text>
+  <text x="877" y="416" text-anchor="middle" class="font box-txt" fill="#B45309">for email switchover</text>
+
+  <!-- Cutover tombstoned -->
+  <rect x="988" y="354" width="156" height="72" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="5,3"/>
+  <text x="1066" y="384" text-anchor="middle" class="font badge" fill="#991B1B">TOMBSTONED</text>
+  <text x="1066" y="403" text-anchor="middle" class="font box-txt" fill="#7F1D1D">Rejected at admission</text>
+
+  <!-- Track 3: Other Services -->
+  <text x="636" y="458" class="font box-title" fill="#0C4A6E">Services B &amp; C (m7t3w8@alias, v2q8n5@alias)</text>
+  <rect x="636" y="468" width="508" height="68" rx="9" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.8"/>
+  <text x="890" y="496" text-anchor="middle" class="font box-title" fill="#0C4A6E">Other Services Unchanged &amp; Uninterrupted</text>
+  <text x="890" y="516" text-anchor="middle" class="font box-txt" fill="#0369A1">Rotating Service A never invalidates or touches aliases for other classroom apps</text>
+
+  <!-- Panel 2 Footer Note -->
+  <rect x="632" y="562" width="516" height="52" rx="8" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1.2"/>
+  <text x="648" y="584" class="font note">• Both old and new aliases route to the account until grace ends.</text>
+  <text x="648" y="602" class="font note">• Tombstoning stops new intake; async store/S3 cleanup uses its own TTL.</text>
+</svg>

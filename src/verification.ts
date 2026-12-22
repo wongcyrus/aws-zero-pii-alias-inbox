@@ -8,6 +8,7 @@ import { failedConditionAt, inviteWriteConflict, teacherInviteDays, teacherInvit
 const mail = new SESv2Client({});
 const origin = process.env.ORIGIN?.trim() ?? "";
 const conciergeAddress = process.env.CONCIERGE_ADDRESS?.trim() ?? "";
+const pullAddress = process.env.PULL_ADDRESS?.trim() ?? "";
 const verificationSender = process.env.VERIFICATION_SENDER!;
 const configurationSet = process.env.SES_CONFIGURATION_SET?.trim() || undefined;
 export const emailRecovery = process.env.SCHOOL_EMAIL_RECOVERY === "true";
@@ -77,11 +78,11 @@ export async function sendTeacherInvitation(email: string, pk: string, resend = 
         ConditionExpression: "attribute_not_exists(pk) OR nextInviteAt <= :now",
         ExpressionAttributeValues: { ":now": timeMs },
       } },
-      { Put: {
+      ...(!pullAddress ? [{ Put: {
         TableName: ephemeral,
         Item: { pk: `VERIFY#${digest(token)}`, id: account.id, epoch: account.epoch, purpose: "enroll", expiresAt, teacherInvitation: true },
         ConditionExpression: "attribute_not_exists(pk)",
-      } },
+      } }] : []),
     ]);
   } catch (error) {
     if (failedConditionAt(error, 0)) return "inactive";
@@ -93,7 +94,7 @@ export async function sendTeacherInvitation(email: string, pk: string, resend = 
   try {
     const inviteBody = origin
       ? `An administrator reserved an address for you on AWS Zero-PII Alias Inbox. This invitation expires in ${teacherInviteDays} days.\n\n${origin}/#verify=${token}\n\nIf email code sign-in is available and you cannot save a passkey, open ${origin}/ and choose "Sign in with an email code".`
-      : `An administrator reserved an alias address for you on AWS Zero-PII Alias Inbox.\n\nTo check your assigned aliases or recent verification codes anytime, send an email from this school address to ${conciergeAddress || verificationSender}.`;
+      : `An administrator reserved an alias address for you on AWS Zero-PII Alias Inbox.\n\nTo check your assigned aliases or recent verification codes anytime, send an email from this school address to ${pullAddress || conciergeAddress || verificationSender}.`;
     await sendSchoolMail(email, "AWS Zero-PII Alias Inbox invitation", inviteBody);
     return "sent";
   } catch {
@@ -171,7 +172,7 @@ export async function sendRotationNotice(email: string, pk: string, systemId: st
   const deadline = expiresAt ? ` before ${new Date(expiresAt * 1000).toISOString().slice(0, 10)}` : "";
   const accessPrompt = origin
     ? `Sign in at ${origin}/`
-    : `Email ${conciergeAddress || verificationSender} from this school inbox`;
+    : `Email ${pullAddress || conciergeAddress || verificationSender} from this school inbox`;
   const body = expiresAt
     ? `Your administrator started an email alias rotation for ${label}.\n\n${accessPrompt} to copy your new address and update your account on ${label}${deadline}. Until then, verification messages sent to both your new and previous addresses will arrive in your inbox.`
     : `Your administrator rotated your email alias for ${label}. Your previous address is no longer active.\n\n${accessPrompt} to copy your new address for ${label}.`;

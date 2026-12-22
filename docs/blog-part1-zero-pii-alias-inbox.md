@@ -2,19 +2,19 @@
 
 ![Part 1: Closed-Loop Zero-PII Alias Inbox on Amazon SES Cover](https://raw.githubusercontent.com/wongcyrus/aws-zero-pii-alias-inbox/main/docs/images/blog-cover-part1-1200x630.jpg)
 
-> **Series:** AWS Zero-PII Alias Inbox — **Part 1 of 2** (Architecture, Rotation & Web Portal) · [Read Part 2: Hands-On with Amazon Ergo 1.0 — Zero-PII AI Email Concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)
+> **Series:** AWS Zero-PII Alias Inbox — **Part 1 of 3** (Architecture, Rotation & Retrieval) · [Part 2: AI Email Concierge](blog-part2-ai-email-concierge.md) · [Part 3: Email-only retrieval](blog-part3-email-only-inbox.md)
 
 Tags: `Amazon SES`, `AWS Serverless`, `Security`, `Identity & Compliance`, `AWS CDK`
 
 Almost every application we use—Amazon Cognito user pools, cloud labs, learning portals, and third-party SaaS tools—still depends on an email address for **login, OTP, and forgot-password** flows. Yet a user's real email address is sensitive **Personally Identifiable Information (PII)**. Handing out real institutional or personal email addresses to every downstream app turns every vendor into another PII store, widens breach blast radius, and makes cross-system user tracking trivial.
 
-**AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) solves this with a **closed-loop anonymous email authentication architecture**: **hide real emails in one hardened AWS boundary, serve only 15-minute login/OTP/forgot-password emails, and make per-system email rotation effortless**.
+**AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) lets staff assign a separate email alias for each classroom service. A student can retrieve a recent code by emailing `myinbox` from their approved school account, or use a passkey-protected portal in a web deployment. Incoming verification mail is never automatically forwarded.
 
-- **Zero PII in downstream systems:** Connected apps never see a user's real email—only an admin-assigned, random five-word alias unique to that specific system.
-- **No raw PII stored at rest:** Even inside DynamoDB, institutional email addresses are never saved in plaintext—only an **AWS KMS HMAC-256** digest (`WL#v1#<hmac>`).
-- **15-minute plain-text retention:** Receive-only, DMARC-verified, converted to safe plain text, and purged automatically 15 minutes after receipt.
+- **Separate identity per service:** A connected app receives an admin-assigned, random five-word alias instead of the student's real email address.
+- **No raw address in the roster database:** DynamoDB stores an **AWS KMS HMAC-256** digest (`WL#v1#<hmac>`) for lookup. It is pseudonymous, not anonymous. SES and the school mail system still handle real addresses, and staff should protect their local roster and mapping files.
+- **15-minute retrieval window:** The app stops serving a message after expiry, even if physical deletion runs later. In `pull-only`, new records retain extracted verification fields and routing metadata rather than the subject and body.
 - **Lockout-free two-phase rotation:** Rotate any user's alias for a single system with a dual-active grace window without touching other systems or breaking passkeys.
-- **Flexible deployment modes:** Deploy `web-only`, `concierge-only` (from **$1.80/month** fixed baseline, zero Free Tier), or `both`.
+- **Choose the interface:** Use `pull-only` for retrieval, `email-only` for retrieval plus a separate AI helper, or `web-only` for a browser portal. `concierge-only` and `both` remain available.
 
 ---
 
@@ -26,20 +26,20 @@ A common question is: *why not federate every app through a single SAML/OIDC ide
 - **Third-party SaaS you don't own:** Many vendor sandboxes and lab tools either lack SAML/OIDC support or gate it behind enterprise pricing tiers.
 - **Legacy systems:** Older apps were built strictly around email-and-password, OTP, and forgot-password links and cannot be rewritten for SSO.
 
-Because **AWS Zero-PII Alias Inbox** operates at the universal email layer, it protects real PII across *any* legacy, external, or Cognito-backed app with zero downstream code changes.
+Because it operates at the email layer, **AWS Zero-PII Alias Inbox** can work without downstream code changes when a service accepts the alias and its verification sender and link destinations can be approved.
 
 ---
 
 ## Closed-loop per-system isolation & two-phase rotation
 
-![How Closed-Loop Zero-PII Aliases and Two-Phase Rotation Work](https://raw.githubusercontent.com/wongcyrus/aws-zero-pii-alias-inbox/main/docs/images/infographic-closed-loop-rotation.jpg)
+![A keyed roster lookup connects to one account with separate random aliases, and rotation keeps the old and new alias active during the grace window](images/blog-v2-alias-rotation.svg)
 
 | Property | Traditional multi-app email | AWS Zero-PII Alias Inbox |
 | - | - | - |
 | **Downstream identity** | Real email (PII replicated everywhere) | Independent random 5-word alias per `(user, system)` |
-| **Cross-system correlation** | Trivial (same email across apps) | Impossible—separate random aliases per system |
-| **Database PII** | Plaintext email tables in every app | **One place**—and DynamoDB stores only KMS HMAC-256 digests |
-| **Inbound mail surface** | Open SMTP mailbox (spam/phishing) | Closed loop: DMARC `PASS` + system-locked approved senders + 15-min TTL |
+| **Cross-system correlation by email** | Trivial (same email across apps) | Separate random aliases prevent direct matching by email alone |
+| **Roster address storage** | Real addresses stored by each app | DynamoDB uses KMS HMAC-256 lookups; the school still holds its roster |
+| **Inbound mail surface** | Open SMTP mailbox (spam/phishing) | Alias admission checks SES verdicts and system-specific approved senders; messages expire from view after 15 minutes |
 | **Admin mapping export** | Shared cross-app user directory | IAM-scoped per-system export (`POST /staff/allowlist-export/{system}`) |
 
 ### How per-system isolation works
@@ -59,30 +59,38 @@ Changing an email on a real external site often sends a 2FA code to the **old** 
 
 ## Serverless AWS architecture overview
 
-Public web traffic, IAM-authenticated staff operations, inbound verification mail, and the optional AI Email Concierge run across **four isolated serverless planes** deployed with AWS CDK in `us-east-1`:
+All modes share staff administration and verification-mail processing. AWS CDK deploys only the student interfaces selected for `us-east-1`. The diagram shows the available interfaces, not a deployment with all three enabled.
 
-![AWS Zero-PII Alias Inbox Serverless Architecture](https://raw.githubusercontent.com/wongcyrus/aws-zero-pii-alias-inbox/main/docs/images/aws-architecture-diagram.jpg)
+![Shared staff and alias pipelines with three student interface options: deterministic email, passkey web, and AI helper](images/blog-v2-shared-architecture.svg)
 
 1. **Public Web & Auth Plane (`web-only` / `both`):**
    - **Route 53 + ACM + CloudFront + S3 (OAC):** Serves a vanilla HTML/TypeScript/CSS portal with strict CSP (`default-src 'self'`), HSTS, and `no-referrer`.
-   - **AWS WAF:** Protects the distribution with mandatory **CAPTCHA** on `POST /api/email-code/start` and `/captcha.html`, burst CAPTCHA on recovery, plus IP rate limits (`120 POST / 5 min` and `300 all-method / 5 min` across `/api/*`).
+   - **Optional AWS WAF:** With CAPTCHA protection enabled, WAF protects sign-in and recovery routes and rate-limits `/api/*`.
    - **Runtime origin-proof:** CloudFront attaches an `x-mailbox-origin-proof` header stored in **AWS Secrets Manager**; `StudentApi` verifies it with constant-time comparison to block direct API Gateway bypasses.
    - **Passwordless WebAuthn Passkeys + optional 8-digit Email OTP:** `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), atomic 5-guess / 5-minute OTP caps, and dynamic `GET /api/config` discovery.
 2. **Isolated Staff Admin Plane:**
    - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in memory via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
 3. **Closed-Loop Alias Inbound & 15-Minute Expiry Plane:**
    - **Amazon SES** enforces TLS + spam/virus scanning and runs `MailAdmission` synchronously (`RequestResponse`) **before** staging bytes in S3—rejecting duplicate-`From` smuggling, DMARC/spam/virus failures, inactive aliases, or mismatched senders.
-   - `MailProcessor` converts staged mail (≤256 KB) to safe plain text using `mailparser` and `html-to-text`, deletes the S3 object immediately, stores the message in `ShortLivedMessages` for 15 minutes, publishes a payload-free `{"type":"new-mail"}` signal over **AWS AppSync Events** (`IAM`-only publish on `channelNamespace/inbox`; browser subscribers authenticated via a read-only `RealtimeAuthorizer` Lambda + `onSubscribe` enforcing exact `/inbox/<accountId>` channel isolation, eliminating 5-second HTTP polling at `$0.00/mo` fixed idle cost), and optionally enqueues `{ id, expiresAt }` to **Amazon SQS** for payload-free **Web Push** alerts.
+   - `MailProcessor` parses staged mail to extract verification codes and approved links, then deletes the raw S3 object on normal completion. `pull-only` omits message text from new records; other modes can retain a subject and bounded plain-text body. Web deployments can signal a new arrival via **AWS AppSync Events** or optional **Web Push**, without including the message in the notification.
    - **Amazon EventBridge** runs `Cleanup` every 5 minutes to purge expired messages and orphaned S3 objects.
-4. **Zero-PII AI Email Concierge Plane (`concierge-only` / `both`):**
-   - Covered in depth in **[Part 2](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)**—lets users email `helper@inbox.example.edu` directly from their school inbox without logging in.
+4. **Deterministic Email Retrieval (`pull-only` / `email-only`):**
+   - A dedicated SES receipt rule passes metadata to `EmailPull`. There is no request-body staging, model invocation, or student website. The `myinbox` address returns active aliases and up to ten unexpired codes or approved links.
+5. **AI Email Concierge (`email-only` / `concierge-only` / `both`):**
+   - A distinct SES receipt rule routes `helper@inbox.example.edu` to the concierge for supported questions. In `email-only`, `helper` and `myinbox` use the same account and alias data but different processing paths. See [Part 2](blog-part2-ai-email-concierge.md).
+
+### Student workflow without a web portal
+
+Staff import the roster and reserve aliases. A student emails `myinbox` from their approved school address; no command or special subject is required. The handler checks SES sender and malware verdicts, requires the envelope sender to match `From`, and uses the keyed roster lookup. The first valid request activates a pending account. The reply goes only to the matched school address, ignoring `Reply-To`, with one reply attempt per account per minute.
+
+The school mailbox is now part of the authentication boundary. A delivered reply can outlive the app's 15-minute window; deleting a message from the app does not remove that reply or invalidate the service's code. Test from each school's actual mail gateway before rollout. [Part 3](blog-part3-email-only-inbox.md) explains how to choose between email and web retrieval.
 
 ### Zero-PII SES bounce, complaint & sending-pacing controls
 
 Protecting Amazon SES reputation without storing PII or linking identities across systems requires handling **both** directions cleanly:
 
 - **Downstream apps to aliases (often SES-to-SES):** Because aliases are receive-only and never forward to external ISPs, downstream senders do not trigger consumer complaint loops. When a retiring alias expires or is revoked, `MailAdmission` returns `STOP_RULE` (silent drop) instead of a 550 bounce—preventing backscatter and protecting SES-to-SES sender bounce rates. Each alias maps to one `(user, system)` pair, so delivery telemetry on System A can never correlate to System B or the user's real email.
-- **Our SES to real school inboxes (invites, OTPs, rotation notices, concierge replies):**
+- **Our SES to real school inboxes (invites, OTPs, rotation notices, retrieval and concierge replies):**
   - **Proactive pacing:** Batch invitations and rotation notices enforce a server-side **10-second per-domain pacing slot** (`RATE#SCHOOLINVITE#<sha256(domain)>`) so institutional mail gateways (such as Microsoft 365 or Cisco IronPort) are never hit with burst-triggered soft bounces or spam throttling.
   - **Reactive Zero-PII suppression:** All outbound `SendEmail` calls tag a dedicated **SES Configuration Set** (`SendingConfigurationSet` with `BOUNCES_AND_COMPLAINTS` suppression) that streams `BOUNCE` and `COMPLAINT` events over TLS-only **Amazon SNS** to a least-privilege `FeedbackProcessor` Lambda (`kms:GenerateMac`, `GetItem` on `WL#*`, `UpdateItem` on `ACCOUNT#*`—zero access to `ALIAS#*`). On a **permanent bounce** (ignoring transient soft bounces) or **complaint**, `FeedbackProcessor` hashes the recipient email in RAM via KMS HMAC-256, sets `mailSuppressed = true` on the opaque `ACCOUNT#<id>`, and discards the raw payload. All outbound sends (and Bedrock concierge calls) immediately skip suppressed accounts until an admin clears suppression with `--unsuppress`.
 
@@ -121,7 +129,7 @@ Because KMS HMAC keys are non-exportable, supplying exported CSV mappings lets `
 
 ## Quick deployment & Zero-Free-Tier cost overview
 
-Clone and test locally (59 unit/security/DR/CDK tests + headless Chrome E2E, no AWS required):
+Clone and run the local checks:
 
 ```bash
 git clone https://github.com/wongcyrus/aws-zero-pii-alias-inbox.git
@@ -129,18 +137,17 @@ cd aws-zero-pii-alias-inbox
 npm ci && npm run typecheck && npm test
 ```
 
-Deploy in any of three modes (`concierge-only`, `web-only`, or `both`) in `us-east-1` (requires a public Route 53 hosted zone and SES production sending access):
+Quick setup requires a delegated public Route 53 hosted zone. Use SES production sending access in `us-east-1` for outbound mail to unverified student addresses:
 
 <SimpleTabs>
 
 <SimpleTab name="Quick Setup CLI">
 
 ```bash
-# Deploy both Web Portal + AI Email Concierge (default Amazon Ergo 1.0)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both
-
-# Or cut fixed AWS costs by ~80% with Email Concierge only (no WAF/CloudFront/Secrets Manager)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only
+# Choose one student interface configuration
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode web-only
 ```
 
 </SimpleTab>
@@ -148,27 +155,28 @@ AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-
 <SimpleTab name="Advanced CDK Deploy">
 
 ```bash
-cp mailbox.config.example.json mailbox.config.json
+# Use your existing private config, or prepare one as described in the README
 npm run build
-npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=both -c modelMode=ergo
+npx cdk diff -c config=mailbox.config.json -c mode=pull-only
+npx cdk deploy -c config=mailbox.config.json -c mode=pull-only
 ```
 
 </SimpleTab>
 
 </SimpleTabs>
 
-Assuming **ZERO AWS Free Tier** (standard `us-east-1` list prices including CloudWatch Alarms & Logs; pilot of 100k web req, 1,000 verification emails, and 500 AI concierge replies/month on **Amazon Ergo 1.0**, or ≈$0.40/mo less with **Amazon Nova 2 Lite**):
+Switching an existing web deployment to an email mode removes the student site and push registrations but retains accounts, aliases, and the staff API. Confirm the active SES rule set and check the real mail path before switching students over. See the [setup and migration instructions](../README.md#email-only-pull).
 
-| Mode | Fixed Baseline (0 traffic) | Pilot Total (Zero Free Tier, Ergo 1.0) |
+| Mode | Illustrative fixed monthly baseline | Trade-off |
 | - | - | - |
-| **`concierge-only`** (no WAF/CloudFront/Secrets Manager) | **$1.80 / mo** | **≈$3.56 / mo** (`≈$3.17` on Nova 2 Lite) |
-| **`web-only`** (Web Portal + WAF, no Bedrock) | **$9.10–$9.40 / mo** | **≈$9.83–$10.53 / mo** |
-| **`both`** (Web Portal + WAF + AI Concierge) | **$9.20–$9.50 / mo** | **≈$11.33–$12.03 / mo** (`≈$10.94–$11.64` on Nova 2 Lite) |
+| **`pull-only`** | **$1.80** | No student web endpoint or model; replies remain in school mail under its retention policy. |
+| **`email-only`** | **$1.90** | Adds a separate helper with temporary raw-request staging and model risk; `myinbox` still bypasses AI. |
+| **`web-only`** | **$11.20 through January 2027; ~$9.50 from February 2027** | Passkey viewing avoids creating a retrieval reply, but requires a public student web surface. |
 
-Full unit breakdown: [docs/costs.md on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md).
+Estimates assume `us-east-1`, one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. Usage and storage are extra. The [cost guide](costs.md) also covers `concierge-only` (helper only) and `both` (web plus helper, not `myinbox`).
 
 ---
 
 ## Next: Part 2 — Zero-login AI Email Concierge
 
-What if students never have to open a browser or sign into the portal at all? In **[Part 2: Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)**, we put AWS's newly launched **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, 1.1T MoE on AWS Trainium3 with Zero Data Retention) into production alongside **Amazon Nova 2 Lite**, automatic **`nova2-ergo-fallback`** capability escalation, and managed **Amazon Bedrock Guardrails**—covering spoofing prevention under `DMARC p=none`, prompt-injection and anti-abuse defenses, per-user & fleet-wide rate/token limits with `$0` fallbacks, and how `concierge-only` mode drops fixed AWS spend to `$1.80/month`.
+Most students only need to retrieve a code. For questions about using an alias or navigating a rotation, [Part 2](blog-part2-ai-email-concierge.md) covers the optional AI helper, its account-scoped tools, and why its address stays separate from `myinbox`.

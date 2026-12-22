@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-labelledby="agent-title agent-desc">
+  <title id="agent-title">Internal AI Helper Model Routing, Guardrails, Fallback, and Deterministic Summary</title>
+  <desc id="agent-desc">Internal execution flow inside the Part 2 AI helper worker. A sanitized student question passes a model-budget check to the configured primary model equipped with a default Guardrail and account-bound tools. Guardrail or scope refusals reply directly without escalating. Successful answers pass output sanitization allowing approved links only. In-scope inability or model error may try Ergo if Nova-first fallback is configured and budget permits; if no useful answer is produced or model budget is unavailable, the worker builds a deterministic summary without further model calls. Every exit replies strictly to the KMS-matched sender and cleans up staged MIME.</desc>
+
+  <defs>
+    <style>
+      .font { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+      .h1 { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .sub { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .frame-lbl { font-size: 12px; font-weight: 700; letter-spacing: 0.07em; fill: #312E81; }
+      .box-title { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .box-txt { font-size: 11.5px; font-weight: 500; fill: #334155; }
+      .badge { font-size: 11px; font-weight: 700; }
+      .edge { font-size: 11.5px; font-weight: 600; }
+    </style>
+
+    <marker id="a-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="a-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#E11D48"/>
+    </marker>
+    <marker id="a-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <marker id="a-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563EB"/>
+    </marker>
+    <marker id="a-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#0D9488"/>
+    </marker>
+    <marker id="a-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4338CA"/>
+    </marker>
+    <marker id="a-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#D97706"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="720" rx="14" fill="#F8FAFC"/>
+  <rect x="8" y="8" width="1184" height="704" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="font h1">Part 2 Internal Agent Routing — Guardrails, Fallback &amp; Deterministic Exit</text>
+  <text x="36" y="65" class="font sub">Inside the helper worker: bounded model routing, non-escalating refusals, conditional Ergo fallback, and guaranteed cleanup</text>
+
+  <!-- Internal Worker Boundary -->
+  <rect x="28" y="84" width="1144" height="608" rx="12" fill="#FAFAFF" stroke="#A5B4FC" stroke-width="1.8" stroke-dasharray="7,4"/>
+  <rect x="46" y="96" width="388" height="24" rx="6" fill="#E0E7FF"/>
+  <text x="60" y="112" class="font frame-lbl">HELPER LAMBDA INTERNAL DECISION &amp; MODEL GRAPH</text>
+
+  <!-- ==================== STAGE 0: SANITIZED QUESTION ==================== -->
+  <rect x="48" y="256" width="192" height="114" rx="10" fill="#FFFFFF" stroke="#475569" stroke-width="2"/>
+  <text x="64" y="284" class="font box-title">Sanitized Question</text>
+  <text x="64" y="305" class="font box-txt">Stripped headers/HTML</text>
+  <text x="64" y="323" class="font box-txt">Verified account context</text>
+  <text x="64" y="341" class="font box-txt" fill="#4338CA">Checks model budget</text>
+
+  <!-- Arrow Question -> Primary Model (Budget Available) -->
+  <line x1="240" y1="313" x2="280" y2="313" stroke="#7C3AED" stroke-width="2.2" marker-end="url(#a-purple)"/>
+  <text x="260" y="302" text-anchor="middle" class="font edge" fill="#5B21B6">Budget</text>
+
+  <!-- Direct Bypass if Model Budget Unavailable at Start -->
+  <path d="M 144 370 L 144 614 L 584 614" fill="none" stroke="#0D9488" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#a-teal)"/>
+  <rect x="164" y="598" width="286" height="26" rx="13" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.2"/>
+  <text x="307" y="615" text-anchor="middle" class="font badge" fill="#134E4A">Model budget unavailable → skip LLM</text>
+
+  <!-- ==================== STAGE 1: CONFIGURED PRIMARY MODEL ==================== -->
+  <rect x="284" y="218" width="250" height="190" rx="12" fill="#F5F3FF" stroke="#7C3AED" stroke-width="2.2"/>
+  <text x="302" y="247" class="font box-title" fill="#3B0764">Configured Primary Model</text>
+  <text x="302" y="268" class="font box-txt" fill="#4C1D95">Primary Bedrock invocation</text>
+
+  <!-- Embedded Guardrail Pill -->
+  <rect x="302" y="284" width="214" height="44" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.4"/>
+  <text x="409" y="303" text-anchor="middle" class="font badge" fill="#5B21B6">Default Bedrock Guardrail</text>
+  <text x="409" y="319" text-anchor="middle" class="font box-txt" fill="#4C1D95">Prompt &amp; topic policy filter</text>
+
+  <!-- Embedded Account-Bound Tools Pill -->
+  <rect x="302" y="338" width="214" height="52" rx="8" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.4"/>
+  <text x="409" y="357" text-anchor="middle" class="font badge" fill="#5B21B6">Account-Bound Tools</text>
+  <text x="409" y="374" text-anchor="middle" class="font box-txt" fill="#4C1D95">Scoped codes, links &amp; aliases</text>
+
+  <!-- ==================== BRANCH 1 (TOP): GUARDRAIL / SCOPE REFUSAL ==================== -->
+  <path d="M 534 260 L 558 260 L 558 176 L 584 176" fill="none" stroke="#E11D48" stroke-width="2.2" marker-end="url(#a-rose)"/>
+  <rect x="590" y="128" width="302" height="96" rx="10" fill="#FFF1F2" stroke="#E11D48" stroke-width="2"/>
+  <text x="608" y="155" class="font box-title" fill="#881337">Guardrail or Scope Refusal</text>
+  <text x="608" y="176" class="font box-txt" fill="#9F1239">Blocked prompt or out-of-scope topic</text>
+  <rect x="608" y="188" width="266" height="24" rx="6" fill="#FFE4E6"/>
+  <text x="741" y="204" text-anchor="middle" class="font badge" fill="#9F1239">REPLIES WITHOUT ESCALATING</text>
+
+  <!-- ==================== BRANCH 2 (MIDDLE): SUCCESSFUL ANSWER SANITIZER ==================== -->
+  <line x1="534" y1="305" x2="584" y2="305" stroke="#059669" stroke-width="2.2" marker-end="url(#a-green)"/>
+  <rect x="590" y="254" width="302" height="102" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2"/>
+  <text x="608" y="281" class="font box-title" fill="#064E3B">Successful Answer Sanitizer</text>
+  <text x="608" y="302" class="font box-txt" fill="#065F46">Validates output &amp; strips unapproved URLs</text>
+  <rect x="608" y="316" width="266" height="26" rx="6" fill="#D1FAE5"/>
+  <text x="741" y="333" text-anchor="middle" class="font badge" fill="#065F46">APPROVED LINKS ONLY</text>
+
+  <!-- ==================== BRANCH 3 (LOWER): IN-SCOPE INABILITY / ERROR -> OPTIONAL ERGO ==================== -->
+  <path d="M 534 362 L 558 362 L 558 446 L 584 446" fill="none" stroke="#2563EB" stroke-width="2.2" marker-end="url(#a-blue)"/>
+  <text x="470" y="438" class="font edge" fill="#1D4ED8">In-scope inability</text>
+  <text x="470" y="454" class="font edge" fill="#1D4ED8">or model error</text>
+
+  <rect x="590" y="388" width="302" height="126" rx="10" fill="#EFF6FF" stroke="#2563EB" stroke-width="2"/>
+  <text x="608" y="415" class="font box-title" fill="#1E3A8A">Optional Secondary: Try Ergo</text>
+  <text x="608" y="435" class="font box-txt" fill="#1E40AF">Invoked ONLY when:</text>
+  <text x="608" y="454" class="font badge" fill="#1D4ED8">• Nova-first fallback is configured</text>
+  <text x="608" y="472" class="font badge" fill="#1D4ED8">• Remaining model budget permits</text>
+  <text x="608" y="494" class="font box-txt" fill="#334155">Uses same Guardrail &amp; account-bound tools</text>
+
+  <!-- Ergo Success -> Answer Sanitizer -->
+  <line x1="741" y1="388" x2="741" y2="360" stroke="#059669" stroke-width="2.2" marker-end="url(#a-green)"/>
+  <text x="795" y="378" class="font edge" fill="#047857">Useful answer</text>
+
+  <!-- Ergo Guardrail Refusal -> Non-escalating reply -->
+  <path d="M 892 432 L 916 432 L 916 290 L 942 290" fill="none" stroke="#E11D48" stroke-width="1.6" stroke-dasharray="4,3"/>
+
+  <!-- Fallback Skipped / Budget Unavailable / No Useful Answer -> Deterministic Summary -->
+  <line x1="741" y1="514" x2="741" y2="554" stroke="#0D9488" stroke-width="2.2" marker-end="url(#a-teal)"/>
+  <text x="752" y="539" class="font edge" fill="#0F766E">No useful answer / no fallback / no budget</text>
+
+  <!-- ==================== BRANCH 4 (BOTTOM): DETERMINISTIC SUMMARY ==================== -->
+  <rect x="590" y="558" width="302" height="108" rx="10" fill="#ECFEFF" stroke="#0D9488" stroke-width="2"/>
+  <text x="608" y="585" class="font box-title" fill="#134E4A">Deterministic Summary</text>
+  <text x="608" y="606" class="font box-txt" fill="#115E59">Code-generated status, alias &amp; OTP summary</text>
+  <rect x="608" y="620" width="266" height="28" rx="6" fill="#CCFBF1"/>
+  <text x="741" y="638" text-anchor="middle" class="font badge" fill="#134E4A">NO FURTHER MODEL CALLS</text>
+
+  <!-- ==================== CONVERGENCE TO EXIT: MATCHED REPLY & MIME CLEANUP ==================== -->
+  <path d="M 892 176 L 918 176 L 918 272 L 942 272" fill="none" stroke="#4338CA" stroke-width="2" marker-end="url(#a-indigo)"/>
+  <line x1="892" y1="305" x2="942" y2="305" stroke="#4338CA" stroke-width="2" marker-end="url(#a-indigo)"/>
+  <path d="M 892 612 L 918 612 L 918 338 L 942 338" fill="none" stroke="#4338CA" stroke-width="2" marker-end="url(#a-indigo)"/>
+
+  <!-- Final Step A: Reply Only to Matched Sender -->
+  <rect x="946" y="222" width="204" height="158" rx="10" fill="#EEF2FF" stroke="#4338CA" stroke-width="2.2"/>
+  <text x="962" y="250" class="font box-title" fill="#1E1B4B">1. SES Outbound Reply</text>
+  <text x="962" y="273" class="font box-txt" fill="#312E81">Replies ONLY to</text>
+  <text x="962" y="291" class="font badge" fill="#4338CA">KMS-matched sender</text>
+  <text x="962" y="314" class="font box-txt" fill="#312E81">Ignores Reply-To header</text>
+  <text x="962" y="334" class="font box-txt" fill="#475569">Sends refusal, sanitized</text>
+  <text x="962" y="351" class="font box-txt" fill="#475569">answer, or summary</text>
+
+  <line x1="1048" y1="380" x2="1048" y2="424" stroke="#D97706" stroke-width="2.2" marker-end="url(#a-amber)"/>
+
+  <!-- Final Step B: Clean Up Staged MIME -->
+  <rect x="946" y="428" width="204" height="134" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="2.2"/>
+  <text x="962" y="456" class="font box-title" fill="#78350F">2. Clean Up Staged MIME</text>
+  <text x="962" y="479" class="font box-txt" fill="#92400E">Deletes temporary S3</text>
+  <text x="962" y="497" class="font box-txt" fill="#92400E">MIME object on exit</text>
+  <text x="962" y="520" class="font badge" fill="#B45309">Always runs (finally)</text>
+  <text x="962" y="540" class="font box-txt" fill="#78350F">+ S3 TTL backstop</text>
+</svg>

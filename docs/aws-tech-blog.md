@@ -1,5 +1,7 @@
 # Building a Closed-Loop Anonymous Email Authentication System and Zero-PII AI Email Concierge with Amazon SES, Strands Agents, and Amazon Ergo 1.0
 
+> This article covers the original architecture and launch estimates. See [Part 3](blog-part3-email-only-inbox.md) for the newer email retrieval modes and the [current cost comparison](costs.md).
+
 ![Zero-PII Email Auth & AI Concierge on AWS Cover](images/blog-cover-1200x630.jpg)
 
 *Categories: Amazon Ergo, Amazon Bedrock, Amazon SES, Strands Agents, AWS Serverless, Security, Identity & Compliance, AWS CDK*

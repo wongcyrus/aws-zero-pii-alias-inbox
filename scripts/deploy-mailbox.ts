@@ -3,7 +3,7 @@ import { resolveNs } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { isDeploymentMode, parseConfig, type DeploymentMode } from "../infra/mailbox-stack.js";
+import { isDeploymentMode, parseConfig, pullLocalPart, type DeploymentMode } from "../infra/mailbox-stack.js";
 import { isConciergeModelMode, type ConciergeModelMode } from "../src/concierge-policy.js";
 
 const region = "us-east-1";
@@ -33,7 +33,7 @@ export function quickstartConfig(
   modelMode?: ConciergeModelMode,
 ) {
   const mailDomain = `inbox.${domain}`;
-  const webPortal = mode !== "concierge-only";
+  const webPortal = mode === "web-only" || mode === "both";
   return parseConfig({
     zoneId,
     zoneName: domain,
@@ -44,24 +44,21 @@ export function quickstartConfig(
     senders: [{ domain: mailDomain, label: "Alias Inbox test", codeLength: 6, linkHosts: [], linkPathPrefixes: [] }],
     captchaProtection: webPortal,
     manageSenderDmarc: true,
-    emailConcierge: mode !== "web-only",
+    emailConcierge: mode === "concierge-only" || mode === "both" || mode === "email-only",
     ...(modelMode ? { conciergeModelMode: modelMode } : {}),
   });
 }
 
-export function assertReceiptSet(set: ReceiptRules, mailDomain: string, mustExist: boolean, conciergeAddress?: string) {
+export function assertReceiptSet(set: ReceiptRules, mailDomain: string, mustExist: boolean, conciergeAddress?: string, pullAddress?: string) {
   if (!set.Metadata && !mustExist) return;
   const rules = set.Rules ?? [];
-  const expectedCount = conciergeAddress ? 2 : 1;
-  const inbound = rules[0];
-  const concierge = rules[1];
-  const validInbound = inbound?.Name === "student-mailbox-inbound" &&
-    inbound.Enabled && isDeepStrictEqual(inbound.Recipients, [mailDomain]);
-  const validConcierge = !conciergeAddress || (
-    concierge?.Name === "student-mailbox-concierge" &&
-    concierge.Enabled && isDeepStrictEqual(concierge.Recipients, [conciergeAddress])
-  );
-  if (set.Metadata?.Name !== ruleSet || rules.length !== expectedCount || !validInbound || !validConcierge) {
+  const expected = [
+    { Name: "student-mailbox-inbound", Enabled: true, Recipients: [mailDomain] },
+    ...(pullAddress ? [{ Name: "student-mailbox-pull", Enabled: true, Recipients: [pullAddress] }] : []),
+    ...(conciergeAddress ? [{ Name: "student-mailbox-concierge", Enabled: true, Recipients: [conciergeAddress] }] : []),
+  ];
+  if (set.Metadata?.Name !== ruleSet ||
+      !isDeepStrictEqual(rules.map(({ Name, Enabled, Recipients }) => ({ Name, Enabled, Recipients })), expected)) {
     throw new Error("The SES receipt rule set is not dedicated to this inbox. Use the advanced deployment instructions.");
   }
 }
@@ -89,6 +86,8 @@ async function deploy(domain: string, mode: DeploymentMode = "web-only", modelMo
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
   const config = quickstartConfig(domain, zoneId, mode, modelMode);
+  const pullAddress = config.deploymentMode === "pull-only" || config.deploymentMode === "email-only"
+    ? `${pullLocalPart}@${config.mailDomain}` : undefined;
   const conciergeAddress = config.emailConcierge ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
   const { DelegationSet } = aws<{ DelegationSet: { NameServers: string[] } }>("route53", "get-hosted-zone", "--id", zoneId);
   const publicServers = await resolveNs(domain).catch(() => []);
@@ -129,7 +128,7 @@ async function deploy(domain: string, mode: DeploymentMode = "web-only", modelMo
   if (!prior && current.Metadata) {
     throw new Error("SES already has an active receipt rule set. Use the advanced deployment instructions to preserve mail delivery.");
   }
-  assertReceiptSet(current, config.mailDomain, false, conciergeAddress);
+  assertReceiptSet(current, config.mailDomain, false, conciergeAddress, pullAddress);
 
   if (!prior) {
     process.umask(0o077);
@@ -145,16 +144,15 @@ async function deploy(domain: string, mode: DeploymentMode = "web-only", modelMo
       "--outputs-file", `${dir}/${account}-outputs.json`]);
   }
 
-  assertReceiptSet(describeRules(), config.mailDomain, true, conciergeAddress);
+  assertReceiptSet(describeRules(), config.mailDomain, true, conciergeAddress, pullAddress);
   const beforeActivation = active();
-  assertReceiptSet(beforeActivation, config.mailDomain, false, conciergeAddress);
+  assertReceiptSet(beforeActivation, config.mailDomain, false, conciergeAddress, pullAddress);
   if (!beforeActivation.Metadata) {
     aws("ses", "set-active-receipt-rule-set", "--rule-set-name", ruleSet);
   }
-  assertReceiptSet(active(), config.mailDomain, true, conciergeAddress);
-  const targetSummary = config.webPortal && config.webDomain
-    ? (conciergeAddress ? `https://${config.webDomain} and ${conciergeAddress}` : `https://${config.webDomain}`)
-    : `${conciergeAddress}`;
+  assertReceiptSet(active(), config.mailDomain, true, conciergeAddress, pullAddress);
+  const targetSummary = [config.webPortal && config.webDomain ? `https://${config.webDomain}` : undefined,
+    pullAddress, conciergeAddress].filter(Boolean).join(" and ");
   console.log(`Deployed (${config.deploymentMode}) ${targetSummary} and verified the dedicated SES receipt rule set is active.`);
   console.log("Wait for SES DKIM and DNS propagation before testing mail. Production sending access is subject to AWS approval.");
 }
@@ -168,7 +166,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (args[i] === "--mode") {
       const value = args[++i];
       if (!isDeploymentMode(value)) {
-        console.error("Invalid --mode value. Use: web-only | concierge-only | both");
+        console.error("Invalid --mode value. Use: web-only | concierge-only | pull-only | email-only | both");
         process.exitCode = 1;
         process.exit();
       }
@@ -187,7 +185,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
   if (positional.length !== 1 || !domain) {
-    console.error("Usage: npm run deploy:mailbox -- example.edu [--mode web-only|concierge-only|both] [--model-mode nova2|ergo|nova2-ergo-fallback]");
+    console.error("Usage: npm run deploy:mailbox -- example.edu [--mode web-only|concierge-only|pull-only|email-only|both] [--model-mode nova2|ergo|nova2-ergo-fallback]");
     process.exitCode = 1;
   } else {
     try {

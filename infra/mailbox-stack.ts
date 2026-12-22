@@ -33,9 +33,10 @@ import {
 import { edgeOriginHeader } from "../src/edge-origin.js";
 import { captchaPagePath, mailboxWebAcl } from "./web-protection.js";
 
-export type DeploymentMode = "both" | "web-only" | "concierge-only";
+export type DeploymentMode = "both" | "web-only" | "concierge-only" | "pull-only" | "email-only";
 
-const validDeploymentModes = new Set<DeploymentMode>(["both", "web-only", "concierge-only"]);
+const validDeploymentModes = new Set<DeploymentMode>(["both", "web-only", "concierge-only", "pull-only", "email-only"]);
+export const pullLocalPart = "myinbox";
 
 export function isDeploymentMode(value: unknown): value is DeploymentMode {
   return typeof value === "string" && validDeploymentModes.has(value as DeploymentMode);
@@ -74,13 +75,13 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
   if (!value || typeof value !== "object") throw new Error("Expected mailbox configuration object");
   const c = value as Partial<MailboxConfig>;
   if (modeOverride !== undefined && !isDeploymentMode(modeOverride)) {
-    throw new Error("Invalid deployment mode; expected 'both', 'web-only', or 'concierge-only'");
+    throw new Error("Invalid deployment mode; expected 'both', 'web-only', 'concierge-only', 'pull-only', or 'email-only'");
   }
   if (modelModeOverride !== undefined && !isConciergeModelMode(modelModeOverride)) {
     throw new Error("Invalid concierge model mode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
   }
   if (c.deploymentMode !== undefined && !isDeploymentMode(c.deploymentMode)) {
-    throw new Error("Invalid deploymentMode; expected 'both', 'web-only', or 'concierge-only'");
+    throw new Error("Invalid deploymentMode; expected 'both', 'web-only', 'concierge-only', 'pull-only', or 'email-only'");
   }
   if (c.conciergeModelMode !== undefined && !isConciergeModelMode(c.conciergeModelMode)) {
     throw new Error("Invalid conciergeModelMode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
@@ -89,18 +90,21 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     throw new Error("Invalid emailConcierge setting");
   }
   if (modeOverride === undefined && c.deploymentMode !== undefined && c.emailConcierge !== undefined) {
-    if (c.deploymentMode === "web-only" && c.emailConcierge) {
-      throw new Error("deploymentMode 'web-only' cannot be combined with emailConcierge: true");
+    if ((c.deploymentMode === "web-only" || c.deploymentMode === "pull-only") && c.emailConcierge) {
+      throw new Error(`deploymentMode '${c.deploymentMode}' cannot be combined with emailConcierge: true`);
     }
-    if ((c.deploymentMode === "concierge-only" || c.deploymentMode === "both") && !c.emailConcierge) {
+    if ((c.deploymentMode === "concierge-only" || c.deploymentMode === "both" || c.deploymentMode === "email-only") && !c.emailConcierge) {
       throw new Error(`deploymentMode '${c.deploymentMode}' requires emailConcierge to be enabled`);
     }
   }
   const deploymentMode: DeploymentMode = modeOverride
     ?? c.deploymentMode
     ?? ((c.emailConcierge ?? false) ? "both" : "web-only");
-  const webPortal = deploymentMode !== "concierge-only";
-  const emailConcierge = deploymentMode !== "web-only";
+  const webPortal = deploymentMode === "web-only" || deploymentMode === "both";
+  const emailConcierge = deploymentMode === "concierge-only" || deploymentMode === "both" || deploymentMode === "email-only";
+  if (deploymentMode === "email-only" && c.conciergeLocalPart === pullLocalPart) {
+    throw new Error("The AI concierge address must differ from the myinbox address");
+  }
 
   const validWebDomain = webPortal
     ? (isDnsName(c.webDomain) && typeof c.zoneName === "string" && c.webDomain.endsWith(`.${c.zoneName}`) && c.webDomain !== c.mailDomain)
@@ -286,12 +290,15 @@ export class MailboxStack extends Stack {
       SYSTEMS: JSON.stringify(c.systems),
     };
     const conciergeAddress = c.emailConcierge ? `${c.conciergeLocalPart}@${c.mailDomain}` : undefined;
+    const pullAddress = c.deploymentMode === "pull-only" || c.deploymentMode === "email-only"
+      ? `${pullLocalPart}@${c.mailDomain}` : undefined;
     const verificationEnv = {
       EPHEMERAL_TABLE: ephemeral.tableName,
       ORIGIN: origin,
       VERIFICATION_SENDER: verificationSender,
       SES_CONFIGURATION_SET: sendingConfigSet.configurationSetName,
       ...(conciergeAddress ? { CONCIERGE_ADDRESS: conciergeAddress } : {}),
+      ...(pullAddress ? { PULL_ADDRESS: pullAddress } : {}),
     };
     const feedback = run("FeedbackProcessor", "ses-feedback", "processFeedback", allowlistEnv, 15);
     grantKeys(feedback, durable, ["GetItem"], ["WL#*"]);
@@ -406,6 +413,7 @@ export class MailboxStack extends Stack {
     const admit = run("MailAdmission", "inbound", "admit", inboundEnv, 10);
     const process = run("MailProcessor", "inbound", "processMail", {
       ...inboundEnv, RAW_BUCKET: raw.bucketName, MESSAGES_TABLE: messages.tableName,
+      ...(c.deploymentMode === "pull-only" ? { PULL_VERIFICATION_ONLY: "true" } : {}),
       ...(pushQueue ? { PUSH_QUEUE_URL: pushQueue.queueUrl } : {}),
       ...(realtimeApi ? { REALTIME_HTTP_DNS: realtimeApi.httpDns } : {}),
     });
@@ -471,6 +479,53 @@ export class MailboxStack extends Stack {
     if (ownedRuleSet) rule.addResourceDependency(ownedRuleSet);
     for (const permission of permissions) rule.addResourceDependency(permission);
     if (raw.policy) rule.node.addDependency(raw.policy);
+
+    const pullRuleName = "student-mailbox-pull";
+    let pullRule: ses.CfnReceiptRule | undefined;
+    if (pullAddress) {
+      const pull = run("EmailPull", "email-pull", "handler", {
+        ...allowlistEnv,
+        PULL_ADDRESS: pullAddress,
+        EPHEMERAL_TABLE: ephemeral.tableName,
+        MESSAGES_TABLE: messages.tableName,
+        SES_CONFIGURATION_SET: sendingConfigSet.configurationSetName,
+      });
+      grantKeys(pull, durable, ["GetItem"], ["WL#*", "ACCOUNT#*"]);
+      grantKeys(pull, durable, ["ConditionCheckItem"], ["WL#*", "ACCOUNT#*"]);
+      grantKeys(pull, durable, ["UpdateItem"], ["ACCOUNT#*"]);
+      grantKeys(pull, ephemeral, ["PutItem"], ["RATE#PULL#*", "PULL#*"]);
+      messages.grant(pull, "dynamodb:Query");
+      mac.grant(pull, "kms:GenerateMac");
+      pull.addToRolePolicy(new iam.PolicyStatement({
+        actions: ["ses:SendEmail"],
+        resources: [
+          this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain }),
+          sendingConfigSetArn,
+        ],
+        conditions: {
+          StringEquals: { "ses:FromAddress": pullAddress },
+          "ForAllValues:StringLike": { "ses:Recipients": c.schoolDomains.map(domain => `*@${domain}`) },
+          Null: { "ses:Recipients": "false" },
+        },
+      }));
+      const permission = new lambda.CfnPermission(this, "EmailPullSesInvoke", {
+        action: "lambda:InvokeFunction", functionName: pull.functionArn, principal: "ses.amazonaws.com",
+        sourceAccount: this.account,
+        sourceArn: this.formatArn({
+          service: "ses", resource: "receipt-rule-set", resourceName: `${rulesName}:receipt-rule/${pullRuleName}`,
+          arnFormat: ArnFormat.SLASH_RESOURCE_NAME,
+        }),
+      });
+      pullRule = new ses.CfnReceiptRule(this, "PullReceiptRule", {
+        ruleSetName: rulesName, after: ruleName, rule: {
+          name: pullRuleName, enabled: true, recipients: [pullAddress], scanEnabled: true, tlsPolicy: "Require",
+          actions: [{ lambdaAction: { functionArn: pull.functionArn, invocationType: "RequestResponse" } }],
+        },
+      });
+      pullRule.addResourceDependency(rule);
+      pullRule.addResourceDependency(permission);
+      new CfnOutput(this, "PullAddress", { value: pullAddress });
+    }
 
     if (conciergeAddress) {
       let guardrailId = c.conciergeGuardrailId;
@@ -605,7 +660,7 @@ export class MailboxStack extends Stack {
       }));
       const conciergeRule = new ses.CfnReceiptRule(this, "ConciergeReceiptRule", {
         ruleSetName: rulesName,
-        after: ruleName,
+        after: pullRule ? pullRuleName : ruleName,
         rule: {
           name: conciergeRuleName,
           enabled: true,
@@ -619,7 +674,7 @@ export class MailboxStack extends Stack {
           ],
         },
       });
-      conciergeRule.addResourceDependency(rule);
+      conciergeRule.addResourceDependency(pullRule ?? rule);
       if (ownedRuleSet) conciergeRule.addResourceDependency(ownedRuleSet);
       for (const permission of conciergePermissions) conciergeRule.addResourceDependency(permission);
       if (raw.policy) conciergeRule.node.addDependency(raw.policy);

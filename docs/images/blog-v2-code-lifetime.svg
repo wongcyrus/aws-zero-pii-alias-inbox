@@ -1,0 +1,116 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-labelledby="life-title life-desc">
+  <title id="life-title">Verification Code Lifetime, 15-Minute App Retrieval Cutoff, and School Retention</title>
+  <desc id="life-desc">Three-track timeline showing distinct lifecycle boundaries: first, the external classroom service independently controls credential validity; second, the Zero-PII Alias Inbox app stops retrieval strictly 15 minutes from receipt while background storage cleanup runs independently; third, any copy already delivered to the student's school mailbox remains under school email retention policies and cannot be recalled by the app.</desc>
+
+  <defs>
+    <style>
+      .font { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; }
+      .h1 { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .sub { font-size: 13.5px; font-weight: 500; fill: #475569; }
+      .axis-lbl { font-size: 12.5px; font-weight: 700; fill: #1E293B; }
+      .axis-sub { font-size: 11.5px; font-weight: 500; fill: #475569; }
+      .lane-title { font-size: 14.5px; font-weight: 700; fill: #0F172A; }
+      .lane-sub { font-size: 12px; font-weight: 500; fill: #475569; }
+      .bar-title { font-size: 14px; font-weight: 700; }
+      .bar-sub { font-size: 12px; font-weight: 500; }
+      .badge { font-size: 11.5px; font-weight: 700; }
+    </style>
+
+    <marker id="t-axis" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#334155"/>
+    </marker>
+    <marker id="t-pull" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#4338CA"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas -->
+  <rect x="0" y="0" width="1200" height="660" rx="14" fill="#F8FAFC"/>
+  <rect x="8" y="8" width="1184" height="644" rx="10" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" class="font h1">Verification Code Lifetime — Validity, 15-Minute Cutoff &amp; Retention</text>
+  <text x="36" y="65" class="font sub">Three independent clocks govern credential acceptance, app retrieval eligibility, and delivered school email copies</text>
+
+  <!-- ==================== TIME AXIS ==================== -->
+  <line x1="276" y1="128" x2="1152" y2="128" stroke="#334155" stroke-width="2.2" marker-end="url(#t-axis)"/>
+
+  <!-- Marker t = 0 -->
+  <circle cx="296" cy="128" r="6" fill="#0F172A"/>
+  <line x1="296" y1="134" x2="296" y2="604" stroke="#CBD5E1" stroke-width="1.6" stroke-dasharray="5,5"/>
+  <text x="296" y="100" text-anchor="middle" class="font axis-lbl">t = 0 min</text>
+  <text x="296" y="116" text-anchor="middle" class="font axis-sub">Receipt at SES</text>
+
+  <!-- Marker Student Pull (e.g. t = 3 min) -->
+  <circle cx="446" cy="128" r="5" fill="#4338CA"/>
+  <text x="446" y="100" text-anchor="middle" class="font axis-lbl" fill="#3730A3">Student Pull</text>
+  <text x="446" y="116" text-anchor="middle" class="font axis-sub" fill="#4338CA">Code delivered</text>
+
+  <!-- Marker t = 15 min Hard Cutoff -->
+  <circle cx="700" cy="128" r="6.5" fill="#DC2626"/>
+  <line x1="700" y1="134" x2="700" y2="454" stroke="#DC2626" stroke-width="2.4" stroke-dasharray="6,4"/>
+  <rect x="606" y="84" width="188" height="34" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+  <text x="700" y="100" text-anchor="middle" class="font badge" fill="#991B1B">t = 15 min from receipt</text>
+  <text x="700" y="113" text-anchor="middle" class="font axis-sub" fill="#B91C1C">Hard retrieval cutoff</text>
+
+  <!-- Marker Async Cleanup & Ongoing Retention -->
+  <text x="955" y="100" text-anchor="middle" class="font axis-lbl">t &gt; 15 min (Ongoing)</text>
+  <text x="955" y="116" text-anchor="middle" class="font axis-sub">Async TTL &amp; school policy</text>
+
+  <!-- ==================== TRACK 1: CLASSROOM SERVICE ==================== -->
+  <rect x="36" y="156" width="224" height="126" rx="10" fill="#F0F9FF" stroke="#0284C7" stroke-width="1.8"/>
+  <text x="52" y="186" class="font lane-title" fill="#0C4A6E">1. Classroom Service</text>
+  <text x="52" y="208" class="font lane-sub" fill="#075985">External SaaS / EdTech</text>
+  <text x="52" y="228" class="font lane-sub" fill="#0369A1">Sole authority over OTP</text>
+  <text x="52" y="246" class="font lane-sub" fill="#0369A1">&amp; link expiration</text>
+
+  <rect x="296" y="168" width="560" height="102" rx="10" fill="#E0F2FE" stroke="#0284C7" stroke-width="2"/>
+  <rect x="856" y="168" width="268" height="102" rx="10" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,4"/>
+  <text x="316" y="198" class="font bar-title" fill="#0C4A6E">Service Controls Credential Validity</text>
+  <text x="316" y="221" class="font bar-sub" fill="#075985">External service sets its own OTP / magic-link TTL (e.g., 5m, 10m, or 30m).</text>
+  <text x="316" y="241" class="font bar-sub" fill="#0369A1">Alias Inbox never mints, extends, or validates external credentials.</text>
+  <text x="990" y="214" text-anchor="middle" class="font lane-sub" fill="#475569">Service-defined</text>
+  <text x="990" y="232" text-anchor="middle" class="font lane-sub" fill="#475569">expiry window</text>
+
+  <!-- ==================== TRACK 2: ALIAS INBOX APP ==================== -->
+  <rect x="36" y="306" width="224" height="140" rx="10" fill="#ECFEFF" stroke="#0D9488" stroke-width="1.8"/>
+  <text x="52" y="336" class="font lane-title" fill="#134E4A">2. Alias Inbox App</text>
+  <text x="52" y="358" class="font lane-sub" fill="#115E59">Verification Store &amp; S3</text>
+  <text x="52" y="378" class="font lane-sub" fill="#0F766E">Enforces read cutoff</text>
+  <text x="52" y="396" class="font lane-sub" fill="#0F766E">decoupled from TTL</text>
+
+  <!-- Active 0-15m Retrieval Window -->
+  <rect x="296" y="316" width="400" height="120" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2.2"/>
+  <text x="314" y="346" class="font bar-title" fill="#064E3B">Retrievable Window (0 – 15 min)</text>
+  <text x="314" y="369" class="font bar-sub" fill="#065F46">Eligible via myinbox@, portal, or helper.</text>
+  <text x="314" y="389" class="font bar-sub" fill="#047857">Query filter checks receipt timestamp.</text>
+  <text x="314" y="409" class="font badge" fill="#065F46">STOPPED AT 15 MINUTES FROM RECEIPT</text>
+
+  <!-- Post-15m Independent Cleanup -->
+  <rect x="706" y="316" width="438" height="120" rx="10" fill="#FFFBEB" stroke="#D97706" stroke-width="2" stroke-dasharray="7,4"/>
+  <text x="726" y="346" class="font bar-title" fill="#78350F">Retrieval Blocked • Cleanup Runs Independently</text>
+  <text x="726" y="369" class="font bar-sub" fill="#92400E">App refuses reads immediately after 15 minutes,</text>
+  <text x="726" y="389" class="font bar-sub" fill="#92400E">even before DynamoDB TTL or S3 lifecycle deletion</text>
+  <text x="726" y="409" class="font bar-sub" fill="#B45309">purges expired records asynchronously.</text>
+
+  <!-- Pull Connector from Track 2 (t=3m) down to Track 3 -->
+  <line x1="446" y1="436" x2="446" y2="478" stroke="#4338CA" stroke-width="2.4" marker-end="url(#t-pull)"/>
+  <rect x="364" y="446" width="164" height="22" rx="11" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.2"/>
+  <text x="446" y="461" text-anchor="middle" class="font badge" fill="#312E81">SES reply delivered</text>
+
+  <!-- ==================== TRACK 3: SCHOOL MAILBOX RETENTION ==================== -->
+  <rect x="36" y="470" width="224" height="134" rx="10" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8"/>
+  <text x="52" y="500" class="font lane-title" fill="#1E1B4B">3. School Mailbox</text>
+  <text x="52" y="522" class="font lane-sub" fill="#312E81">School address</text>
+  <text x="52" y="542" class="font lane-sub" fill="#3730A3">Institutional email</text>
+  <text x="52" y="560" class="font lane-sub" fill="#3730A3">retention boundary</text>
+
+  <!-- Delivered Copy Bar -->
+  <rect x="446" y="484" width="698" height="110" rx="10" fill="#EEF2FF" stroke="#4338CA" stroke-width="2"/>
+  <text x="466" y="514" class="font bar-title" fill="#1E1B4B">Delivered Copy Remains Under School Retention</text>
+  <text x="466" y="537" class="font bar-sub" fill="#312E81">Once sent to the matched school inbox, the email lives in the school's mail tenant.</text>
+
+  <!-- Recall Boundary Badge -->
+  <rect x="466" y="551" width="516" height="30" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+  <text x="724" y="571" text-anchor="middle" class="font badge" fill="#991B1B">APP CANNOT RECALL OR DELETE DELIVERED SCHOOL INBOX COPIES</text>
+</svg>

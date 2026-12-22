@@ -1,51 +1,33 @@
-# AWS cost estimate (Zero Free Tier assumed)
+# AWS cost and security by deployment mode
 
-All estimates below use standard **`us-east-1` pay-as-you-go list prices with ZERO AWS Free Tier** (because Free Tier expires after 12 months or is shared across AWS Organizations accounts). Taxes, domain registration, and shared account charges are excluded. This is a planning estimate, not a billing cap.
+Illustrative `us-east-1` pay-as-you-go estimates, in USD, without Free Tier or credits. These are fixed baseline estimates, not actual bills or spending caps. Usage, storage, backups, logs, taxes, domain registration, and optional features are excluded from the baseline.
 
-## Why deployment mode changes fixed cost by ~80%
+## Compare the three main choices
 
-Most of the fixed baseline cost comes from protecting the public **Web UI** (`AWS WAF` + `Secrets Manager` origin proof). Choosing `deploymentMode` lets you pay only for the interface(s) you actually deploy:
+| Mode | Fixed baseline per month | Usage that changes the bill | Main security trade-off |
+| --- | ---: | --- | --- |
+| `pull-only` | **$1.80** | SES requests and replies, plus Lambda, KMS and DynamoDB. No model or student WAF charges. | Narrowest student-facing surface: metadata-only requests and no student HTTP API or model. The school mailbox is the trust boundary; replies can remain there. |
+| `email-only` | **$1.90** | The same mail path, plus SES and Bedrock usage when students email the separate AI helper. No student WAF charges. | `myinbox` stays deterministic and bypasses Bedrock. The helper separately stages raw requests briefly and adds model, tool, and prompt-injection risk. |
+| `web-only` | **$11.20 through Jan 2027; ~$9.50 from Feb 2027** | CloudFront, API Gateway, WAF requests, and optional AppSync and Web Push usage. No model charges. | Passkeys and session-gated viewing avoid copying retrieved codes into the school inbox. The public student HTTP surface adds sessions, browser code, and optional email-code abuse to defend. |
 
-- **`concierge-only` (lowest fixed cost):** Skips CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, `StudentEdgeProof` secret, and Web Push completely. Users interact exclusively by emailing `helper@inbox.<domain>` from their school inbox.
-- **`web-only`:** Deploys the passkey/OTP web portal with CloudFront + WAF and skips the Bedrock Email Concierge.
-- **`both`:** Deploys both the web portal (with the dynamic pre-login Email Assistant card) and the Zero-PII AI Email Concierge.
+The web estimates assume `captchaProtection: true` and Web Push off. Two other modes remain supported: `concierge-only` (helper without `myinbox`, same fixed baseline as `email-only`) and `both` (web plus helper, **$11.30** through Jan 2027 and **~$9.60** from Feb 2027 under the same assumptions).
 
-## Fixed monthly baseline (even at zero traffic, no Free Tier)
+## How the fixed baseline is calculated
 
-| Resource | `concierge-only` | `web-only` | `both` |
-| :--- | ---: | ---: | ---: |
-| [AWS WAF](https://aws.amazon.com/waf/pricing/) (WebACL + rules `$7.00` through Jan 2027; `$7.30` protected distribution from Feb 2027) | $0.00 | $7.00–$7.30 | $7.00–$7.30 |
-| [AWS Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/) (`StudentEdgeProof` origin-proof secret; add `$0.40` if `webPush: true`) | $0.00 | $0.40 | $0.40 |
-| [AWS KMS](https://aws.amazon.com/kms/pricing/) (1 customer-managed HMAC-256 key) | $1.00 | $1.00 | $1.00 |
-| [Route 53](https://aws.amazon.com/route53/pricing/) (1 public hosted zone; `$0.00` incremental if reusing an existing zone) | $0.50 | $0.50 | $0.50 |
-| [CloudWatch Alarms](https://aws.amazon.com/cloudwatch/pricing/) (`$0.10`/alarm/month: 2 alarms in `web-only`, 3 alarms when concierge is enabled) | $0.30 | $0.20 | $0.30 |
-| **Fixed baseline total (0 traffic, no Free Tier)** | **$1.80 / mo** | **$9.10–$9.40 / mo** | **$9.20–$9.50 / mo** |
+| Resource | `pull-only` | `email-only` | `web-only` |
+| --- | ---: | ---: | ---: |
+| [AWS KMS](https://aws.amazon.com/kms/pricing/): one HMAC key | $1.00 | $1.00 | $1.00 |
+| [Route 53](https://aws.amazon.com/route53/pricing/): one public hosted zone | $0.50 | $0.50 | $0.50 |
+| [CloudWatch](https://aws.amazon.com/cloudwatch/pricing/): standard alarms at $0.10 each | $0.30 | $0.40 | $0.30 |
+| [Secrets Manager](https://aws.amazon.com/secrets-manager/pricing/): web origin proof | — | — | $0.40 |
+| [AWS WAF](https://aws.amazon.com/waf/pricing/): one ACL and four rules through Jan 2027; one protected distribution from Feb 2027 | — | — | $9.00 / ~$7.30 |
 
-## Example full-month pilot (no AWS Free Tier)
+The shared alarms cover mail processing, cleanup, and SES feedback. The AI helper adds one. Reusing an existing hosted zone removes its incremental fixed cost. Web Push adds a separate VAPID secret and usage. Starting February 1, 2027, WAF uses a protected-resource hourly rate instead of ACL/rule fees; the estimate assumes 730 hours. WAF request charges still apply to the protected web distribution.
 
-Assumptions for a realistic class/team pilot (every request billed at full list price):
-- **Web traffic** (`web-only` & `both`): `100,000` CloudFront/WAF requests (`~0.5 GB` egress), `50,000` HTTP API calls, `1,000` CAPTCHA attempts.
-- **Verification email traffic** (all modes): `1,000` inbound verification emails (`1,000` 256 KB mail chunks) + `1,000` outbound invitation/OTP/notice emails.
-- **AI Email Concierge traffic** (`concierge-only` & `both`): `500` inbound student questions + `500` threaded replies on **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`, measured ~1,450 input + ~320 output tokens per exchange = `0.725M` input at `$1.00/1M` + `0.16M` output at `$3.00/1M` = `$1.21/mo`), or **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`, ~2,500 input + ~300 output = `1.25M` input at `$0.33/1M` + `0.15M` output at `$2.75/1M` = `$0.82/mo`).
-- **Backend & logging** (all modes, no Free Tier): DynamoDB On-Demand (`$0.625/1M` writes, `$0.125/1M` reads), Lambda (`$0.20/1M` req + `$0.00001667/GB-s`), S3 API calls, KMS API calls (`$0.03/10k`), Route 53 queries (`$0.40/1M`), and CloudWatch Logs ingestion (`$0.50/GB`, `~100 MB/mo`).
+## Example: 500 retrievals and optional AI requests
 
-| Component (Zero Free Tier) | `concierge-only` | `web-only` | `both` |
-| :--- | ---: | ---: | ---: |
-| **Fixed baseline** (table above) | $1.80 | $9.10–$9.40 | $9.20–$9.50 |
-| **AWS WAF usage** (`$0.60/1M` requests; +`$0.40/1k` CAPTCHA through Jan 2027) | $0.00 | $0.06–$0.46 | $0.06–$0.46 |
-| **Amazon CloudFront** (`100k` HTTPS req `$0.10` + `0.5 GB` egress `$0.04`) | $0.00 | $0.14 | $0.14 |
-| **Amazon SES** (`$0.10/1k` inbound + `$0.09/1k` chunks + `$0.10/1k` outbound) | $0.39 | $0.29 | $0.44 |
-| **Amazon Bedrock** (`us.amazon.ergo-1.0`: `$1.21`; or `us.amazon.nova-2-lite-v1:0`: `$0.82`; `$0` when idle) | $1.21 | $0.00 | $1.21 |
-| **HTTP API, DynamoDB, Lambda, S3, KMS API, DNS queries, CW Logs** | $0.16 | $0.24 | $0.28 |
-| **Estimated monthly total (Zero Free Tier, Ergo 1.0)** | **~$3.56 / mo** | **~$9.83–$10.53 / mo** | **~$11.33–$12.03 / mo** |
-| **Estimated monthly total (Zero Free Tier, Nova 2 Lite)** | **~$3.17 / mo** | **~$9.83–$10.53 / mo** | **~$10.94–$11.64 / mo** |
+- **`myinbox`:** 500 incoming requests and 500 replies add **about $0.15 in SES charges alone** using [SES à-la-carte rates](https://aws.amazon.com/ses/pricing/) and assuming one billed inbound chunk per request. Verification messages arriving at aliases and backend work are separate. Check the account's SES plan before using this rate.
+- **AI helper:** Price the model separately with [Bedrock pricing](https://aws.amazon.com/bedrock/pricing/): `(input tokens × input rate) + (output tokens × output rate)`, using matching units. Count all tool turns and fallback calls, plus guardrail use and SES delivery. For example, 500 requests averaging 1,450 input and 320 output tokens consume 725,000 input and 160,000 output tokens before any extra retries or fallbacks. `myinbox` uses none of those tokens.
+- **Web:** At 100,000 inspected requests and 1,000 CAPTCHA attempts, WAF usage adds **$0.46** under pricing through January 2027 or **$0.06** under the February 2027 base-request pricing, before CloudFront, API Gateway, or optional features.
 
-*(Add `$0.40/month` for `WebPushVapidSeed` in Secrets Manager if `webPush: true` is enabled in `web-only` or `both` mode.)*
-
-## Hard LLM cost ceilings (concierge modes)
-
-Concierge token budgets (`maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) and request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) are enforced atomically in DynamoDB `EphemeralAuth` and Strands `InvokeLimits`. Even if every single daily global token budget (`300,000` tokens/day = `9M` tokens/month) were 100% saturated, Bedrock spend is mathematically bounded, and excess requests automatically degrade to **`$0` deterministic plain-text summaries** and **`$0` non-LLM rate-limit reminders**.
-
-## Track actual spend
-
-Add a project cost-allocation tag, activate it in AWS Billing, and set an AWS Budgets alert (`$5/month` for `concierge-only` or `$15/month` for `web-only` / `both`). Budget alerts are notifications, not hard spending caps.
+All modes retain the IAM-protected staff API, shared alias data, and inbound SES processing. WAF protects web traffic only, not SMTP or the staff API. Email modes eliminate the student HTTP entry point, not the risk of mail abuse or school mailbox compromise. Set AWS Budget alerts based on the deployed mode and traffic; alerts are not hard limits.

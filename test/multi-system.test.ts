@@ -145,8 +145,8 @@ test("per-system aliases prevent cross-system correlation, enforce sender bindin
     '<html><head><style>body{color:red}</style></head><body><p>Your authentication code is <strong>123456</strong>.</p><script>bad()</script></body></html>\r\n--b1--',
   );
   mock.method(S3Client.prototype, "send", async (cmd: HeadObjectCommand | GetObjectCommand | DeleteObjectCommand) => {
-    const raw = cmd.input.Key?.endsWith("msg-lab-notice") ? rawNotice
-      : cmd.input.Key?.endsWith("msg-gh-multipart") ? rawMultipart : rawOld;
+    const raw = cmd.input.Key?.includes("msg-lab-notice") ? rawNotice
+      : cmd.input.Key?.includes("msg-gh-multipart") ? rawMultipart : rawOld;
     if (cmd instanceof HeadObjectCommand) return { ContentLength: raw.length, ETag: '"e"' };
     if (cmd instanceof GetObjectCommand) return { Body: { transformToByteArray: async () => raw } };
     return {};
@@ -172,6 +172,19 @@ test("per-system aliases prevent cross-system correlation, enforce sender bindin
   assert.equal(multipartMsg.code, "123456");
   assert.match(multipartMsg.body, /Your authentication code is 123456/);
   assert.doesNotMatch(multipartMsg.body, /color:red|bad\(\)/);
+
+  process.env.PULL_VERIFICATION_ONLY = "true";
+  try {
+    await inbound.processMail(sesEvent("auth@lab.example.org", labAlias, "msg-lab-notice-pull"));
+    await inbound.processMail(sesEvent("auth@github.example.org", newGhAlias, "msg-gh-multipart-pull"));
+    const stored = [...tables.values()];
+    assert.ok(!stored.some(row => String(row.sk).endsWith("#msg-lab-notice-pull")));
+    const verification = stored.find(row => String(row.sk).endsWith("#msg-gh-multipart-pull"));
+    assert.equal(verification?.code, "123456");
+    assert.ok(!("subject" in verification!) && !("body" in verification!));
+  } finally {
+    delete process.env.PULL_VERIFICATION_ONLY;
+  }
 
   // Automatic cutover once grace window expires (clock forward 8 days)
   const baseNow = Date.now();
