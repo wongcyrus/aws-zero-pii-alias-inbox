@@ -82,7 +82,7 @@
   <!-- Active 0-15m Retrieval Window -->
   <rect x="296" y="316" width="400" height="120" rx="10" fill="#ECFDF5" stroke="#059669" stroke-width="2.2"/>
   <text x="314" y="346" class="font bar-title" fill="#064E3B">Retrievable Window (0 – 15 min)</text>
-  <text x="314" y="369" class="font bar-sub" fill="#065F46">Eligible via myinbox@, portal, or helper.</text>
+  <text x="314" y="369" class="font bar-sub" fill="#065F46">Eligible via emailPull, webPortal, or emailConcierge.</text>
   <text x="314" y="389" class="font bar-sub" fill="#047857">Query filter checks receipt timestamp.</text>
   <text x="314" y="409" class="font badge" fill="#065F46">STOPPED AT 15 MINUTES FROM RECEIPT</text>
 

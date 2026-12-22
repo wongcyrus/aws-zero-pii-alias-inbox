@@ -2,7 +2,7 @@
 
 ![Part 1: Closed-Loop Zero-PII Alias Inbox on Amazon SES Cover](https://raw.githubusercontent.com/wongcyrus/aws-zero-pii-alias-inbox/main/docs/images/blog-cover-part1-1200x630.jpg)
 
-> **Series:** AWS Zero-PII Alias Inbox — **Part 1 of 3** (Architecture, Rotation & Retrieval) · [Part 2: AI Email Concierge](blog-part2-ai-email-concierge.md) · [Part 3: Email-only retrieval](blog-part3-email-only-inbox.md)
+> **Series:** AWS Zero-PII Alias Inbox — **Part 1 of 3** (Architecture, Rotation & Retrieval) · [Part 2: AI Email Concierge](blog-part2-ai-email-concierge.md) · [Part 3: Deterministic email pull](blog-part3-email-only-inbox.md)
 
 Tags: `Amazon SES`, `AWS Serverless`, `Security`, `Identity & Compliance`, `AWS CDK`
 
@@ -32,7 +32,7 @@ Because it operates at the email layer, **AWS Zero-PII Alias Inbox** can work wi
 
 ## Closed-loop per-system isolation & two-phase rotation
 
-![A keyed roster lookup connects to one account with separate random aliases, and rotation keeps the old and new alias active during the grace window](images/blog-v2-alias-rotation.svg)
+![How Closed-Loop Zero-PII Aliases and Two-Phase Rotation Work](images/infographic-closed-loop-rotation.jpg)
 
 | Property | Traditional multi-app email | AWS Zero-PII Alias Inbox |
 | - | - | - |
@@ -61,23 +61,25 @@ Changing an email on a real external site often sends a 2FA code to the **old** 
 
 All deployments share staff administration and verification-mail processing. AWS CDK deploys only the independent student interfaces you enable (`webPortal`, `emailPull`, `emailConcierge`) in `us-east-1`. The diagram shows all three student interfaces, which can be enabled in any combination (any single interface, any pair, or all three).
 
-![Shared staff and alias pipelines with three student interface options: deterministic email, passkey web, and AI helper](images/blog-v2-shared-architecture.svg)
+![AWS Zero-PII Alias Inbox — Serverless Architecture & 3 Independent Interfaces](images/aws-architecture-diagram.jpg)
 
-1. **Public Web & Auth Plane (`webPortal: true`):**
-   - **Route 53 + ACM + CloudFront + S3 (OAC):** Serves a vanilla HTML/TypeScript/CSS portal with strict CSP (`default-src 'self'`), HSTS, and `no-referrer`.
-   - **Optional AWS WAF:** With CAPTCHA protection enabled, WAF protects sign-in and recovery routes and rate-limits `/api/*`.
-   - **Runtime origin-proof:** CloudFront attaches an `x-mailbox-origin-proof` header stored in **AWS Secrets Manager**; `StudentApi` verifies it with constant-time comparison to block direct API Gateway bypasses.
+1. **Plane 1 — Public Web, Auth & Real-Time Push (`webPortal: true`):**
+   - **Amazon Route 53 + AWS Certificate Manager (ACM) + Amazon CloudFront + Amazon S3 (OAC):** Serves a zero-framework HTML/TypeScript/CSS portal with strict CSP (`default-src 'self'`), HSTS, `X-Frame-Options: DENY`, and `no-referrer`.
+   - **Optional AWS WAF:** When `captchaProtection: true`, WAF enforces CAPTCHA on `/api/email-code/start` and recovery bursts plus IP rate limits on `/api/*`.
+   - **Runtime origin-proof via AWS Secrets Manager:** CloudFront attaches an `x-mailbox-origin-proof` header stored in Secrets Manager; `StudentApi` verifies it with `timingSafeEqual` so attackers cannot bypass WAF by calling API Gateway directly.
    - **Passwordless WebAuthn Passkeys + optional 8-digit Email OTP:** `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), atomic 5-guess / 5-minute OTP caps, and dynamic `GET /api/config` discovery.
-2. **Isolated Staff Admin Plane:**
-   - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in memory via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
-3. **Closed-Loop Alias Inbound & 15-Minute Expiry Plane:**
-   - **Amazon SES** enforces TLS + spam/virus scanning and runs `MailAdmission` synchronously (`RequestResponse`) **before** staging bytes in S3—rejecting duplicate-`From` smuggling, DMARC/spam/virus failures, inactive aliases, or mismatched senders.
-   - `MailProcessor` parses staged mail to extract verification codes and approved links, then deletes the raw S3 object on normal completion. When `emailPull` is enabled without `webPortal` or `emailConcierge`, new records omit subject and body text; when `webPortal` or `emailConcierge` is enabled, a subject and bounded plain-text body are kept. When `webPortal: true`, arrivals can signal the browser via **AWS AppSync Events** or optional **Web Push**, without including message contents in the notification.
-   - **Amazon EventBridge** runs `Cleanup` every 5 minutes to purge expired messages and orphaned S3 objects.
-4. **Deterministic Email Retrieval (`emailPull: true`):**
-   - A dedicated SES receipt rule passes metadata to `EmailPull` (guarded by a pre-KMS 60/min fleet circuit breaker). There is no request-body staging, model invocation, or student website. The configured non-guessable `PullAddress` (`<pullLocalPart>@<mailDomain>`, required with zero fallback) returns active aliases and up to ten unexpired codes or approved links.
-5. **AI Email Concierge (`emailConcierge: true`):**
-   - A distinct SES receipt rule routes the configured non-guessable `ConciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, required with zero fallback) to the concierge for supported questions. When both `emailPull` and `emailConcierge` are enabled, their local parts must differ and their processing paths stay completely isolated on top of the same account and alias data. See [Part 2](blog-part2-ai-email-concierge.md).
+   - **Real-time push via AWS AppSync Events (`realtimeEvents: true`, `$0.00/mo` fixed idle cost):** `POST /api/realtime/token` mints a 15-minute subscribe-only token (keeping cookies out of WebSocket headers), `RealtimeAuthorizer` checks `RT#*` + `ACCOUNT#*` read-only, the `inbox` namespace `onSubscribe` handler locks each browser to `/inbox/<accountId>`, and `MailProcessor` alone holds IAM `appsync:EventPublish` to emit a payload-free `{"type":"new-mail"}` signal.
+2. **Plane 2 — Isolated Staff Admin & Zero-PII Outbound Feedback (Always On):**
+   - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in Lambda RAM via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
+   - All outbound-sending Lambdas (`AdminImport`, `StudentApi`, `EmailPull`, `ConciergeProcessor`) restrict IAM `ses:Recipients` strictly to `*@<schoolDomain>` (`ForAllValues:StringLike` + `Null: false`) and lock `ses:FromAddress` to their exact sender address.
+3. **Plane 3 — Closed-Loop Alias Inbound & 15-Minute Expiry (Always On):**
+   - **Amazon SES** enforces TLS + spam/virus scanning on Receipt Rule #1 (`@<mailDomain>`) and runs `MailAdmission` synchronously (`RequestResponse`) **before** staging bytes in `RawStaging` S3—rejecting duplicate-`From` smuggling, DMARC/spam/virus failures, inactive aliases, or mismatched senders (`STOP_RULE`).
+   - `MailProcessor` parses staged MIME via `mailparser` + `html-to-text`, extracts verification codes and allowlisted HTTPS links, writes to `ShortLivedMessages` (15-min cutoff + TTL), publishes the payload-free AppSync Events / optional SQS `PushNotifier` signal, and deletes the raw S3 object immediately. When `emailPull` is enabled without `webPortal` or `emailConcierge`, new records omit subject and body text (`PULL_VERIFICATION_ONLY=true`).
+   - **Amazon EventBridge** triggers `Cleanup` every 5 minutes to purge expired DynamoDB records and orphaned S3 objects.
+4. **Plane 4A — Deterministic Email Retrieval (`emailPull: true`, Zero S3 / Zero Bedrock):**
+   - SES Receipt Rule #2 matches the explicitly configured non-guessable `PullAddress` (`<pullLocalPart>@<mailDomain>`, 6–32 chars, zero fallback) and invokes `EmailPull` synchronously with **metadata only** (no S3 staging, no Bedrock). Enforces DMARC/SPF/spam/virus `PASS`, aligned `Return-Path === From`, a **pre-KMS 60/min fleet circuit breaker** (`RATE#PULL#MIN#*`), KMS HMAC lookup, and atomic 1/min per-account cooldown, returning active aliases and up to 10 unexpired codes/links.
+5. **Plane 4B — AI Email Concierge (`emailConcierge: true`):**
+   - SES Receipt Rule #3 routes the separate configured non-guessable `ConciergeAddress` (`<conciergeLocalPart>@<mailDomain>`, 6–32 chars, zero fallback) through `ConciergeAdmission` → `RawStaging` S3 → `ConciergeProcessor` (Strands Agents SDK + Amazon Ergo 1.0 / Nova 2 Lite + pinned Amazon Bedrock Guardrail). When both `emailPull` and `emailConcierge` are enabled, their local parts must differ and their pipelines stay completely isolated on top of the shared KMS + DynamoDB core. See [Part 2](blog-part2-ai-email-concierge.md).
 
 ### Student workflow without a web portal
 
@@ -168,14 +170,22 @@ npx cdk deploy -c config=mailbox.config.json -c webPortal=false -c emailPull=tru
 
 Disabling `webPortal` on an existing deployment removes the student site and push registrations while retaining accounts, aliases, and the staff API. Confirm the active SES rule set and check the real mail path before switching students over. See the [setup and migration instructions](../README.md#deterministic-email-pull-emailpull-true).
 
-| Enabled interface(s) | Illustrative fixed monthly baseline | Trade-off |
-| - | - | - |
-| **`emailPull`** *(core + pull)* | **$1.80** | No student web endpoint or model; replies remain in school mail under its retention policy. |
-| **`emailConcierge`** *(or `emailPull` + `emailConcierge`)* | **$1.90** | Adds an isolated AI concierge with temporary raw-request staging and model risk; `emailPull` still bypasses AI. |
-| **`webPortal`** *(or `webPortal` + `emailPull`)* | **$11.20 through January 2027; ≈$9.50 from February 2027** | Passkey viewing avoids creating a retrieval reply, but requires a public student web surface. |
-| **`webPortal` + `emailConcierge`** *(with or without `emailPull`)* | **$11.30 through January 2027; ≈$9.60 from February 2027** | Full web + AI concierge (plus optional zero-fixed-cost `emailPull`). |
+| AWS Resource (Zero Free Tier, `us-east-1`) | Shared Core | + `emailPull` | + `emailConcierge` | + `webPortal` |
+| - | - | - | - | - |
+| **AWS KMS** (1 HMAC-256 key) | $1.00/mo | — | — | — |
+| **Amazon Route 53** (1 public hosted zone) | $0.50/mo | — | — | — |
+| **Amazon CloudWatch** (alarms at $0.10 each) | $0.30/mo | — | +$0.10/mo | — |
+| **AWS Secrets Manager** (web origin proof) | — | — | — | +$0.40/mo |
+| **AWS WAF** (ACL + 4 rules through Jan 2027 / protected distribution from Feb 2027) | — | — | — | +$9.00 / ≈+$7.30/mo |
+| **Fixed baseline subtotal** | **$1.80/mo** | **+$0.00/mo** | **+$0.10/mo** | **+$9.40 / ≈+$7.70/mo** |
 
-Estimates assume `us-east-1`, one billed hosted zone, no Free Tier, and WAF enabled and Web Push off when `webPortal: true`. Usage and storage are extra. See the [cost guide](costs.md) for the exact composable breakdown.
+Add the shared core (`$1.80/mo`) plus whichever independent flags you enable (assuming WAF enabled and Web Push off when `webPortal: true`, zero Free Tier):
+- **`emailPull` alone:** **`$1.80/mo`** fixed (usage only; no student web endpoint or Bedrock)
+- **`emailConcierge` alone**, or **`emailPull + emailConcierge`:** **`$1.90/mo`** fixed (+ SES & Bedrock usage)
+- **`webPortal` alone**, or **`webPortal + emailPull`:** **`$11.20/mo`** through Jan 2027 (**`≈$9.50/mo`** from Feb 2027)
+- **`webPortal + emailConcierge`**, or **all three (`webPortal + emailPull + emailConcierge`):** **`$11.30/mo`** through Jan 2027 (**`≈$9.60/mo`** from Feb 2027)
+
+Usage, storage, SES chunks, AppSync Events connections, optional Web Push, and Bedrock tokens are billed on top of the fixed baseline. See the [cost guide](costs.md) for the full unit-rate breakdown.
 
 ---
 

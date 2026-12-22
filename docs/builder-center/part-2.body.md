@@ -1,8 +1,8 @@
-> **Series:** AWS Zero-PII Alias Inbox — **Part 2 of 3** (AI Email Concierge) · [Part 1: Alias inbox architecture](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless) · [Part 3: Email-only retrieval](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it)
+> **Series:** AWS Zero-PII Alias Inbox — **Part 2 of 3** (AI Email Concierge) · [Part 1: Alias inbox architecture](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless) · [Part 3: Deterministic email pull](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it)
 
 In [Part 1](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with a 15-minute retrieval window and two-phase rotation.
 
-Students don't need an AI assistant just to get a code. When both `emailPull` and `emailConcierge` are enabled, they send a blank message to the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) to retrieve their aliases and recent codes or approved links, and email a separate configured non-guessable concierge address (`<conciergeLocalPart>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires `webPortal: true`, neither uses a guessable default like `myinbox@` or `helper@` (zero fallbacks in config or Lambda runtime), and verification mail is never automatically forwarded.
+Students don't need an AI assistant just to get a code. When `emailPull` and `emailConcierge` are enabled together, they send a blank message to the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) to retrieve their aliases and recent codes or approved links, and email a separate configured non-guessable concierge address (`<conciergeLocalPart>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires `webPortal: true`, neither accepts a predictable default local-part (zero fallbacks in config or Lambda runtime), and verification mail is never automatically forwarded.
 
 The addresses share the same roster and alias data, not the same handler. The pull route reads SES metadata only, requires a DMARC `PASS`, enforces a pre-KMS 60/min fleet circuit breaker, and never stages the request body or calls Bedrock. The concierge has its own SES admission and Lambda processor; it briefly stages raw mail so it can read the question. The concierge can also answer verification questions through account-scoped tools, but routine retrieval need not take that path.
 
@@ -43,14 +43,14 @@ Here is a real threaded reply from the live **Amazon Ergo 1.0** concierge in Out
 
 The reference AWS blog shows how Amazon SES and Strands Agents turn email itself into a conversational interface for persistent customer-support workflows backed by Bedrock AgentCore. For an anonymous verification gateway, however, we have two opposite requirements:
 
-1. **No raw address in the roster or persistent chat history:** The roster lookup uses a keyed HMAC, which is pseudonymous, not anonymous. The helper's temporary S3 object contains raw mail. Sender-address scrubbing reduces what the model sees but is not general PII redaction. SES and the school mailbox still handle real addresses and delivered replies.
-2. **Keep routine retrieval off the model path:** With `webPortal: false`, `emailPull: true`, and `emailConcierge: true`, the student portal and WAF are omitted while keeping deterministic email pull available even if the concierge is throttled or Bedrock is unavailable. Concierge limits bound request and token usage; they aren't an AWS spending cap.
+1. **No raw address in the roster or persistent chat history:** The roster lookup uses a keyed KMS HMAC (`WL#v1#HMAC_KMS(email)`), which is pseudonymous rather than storing raw addresses, and no conversation history is written to DynamoDB, S3, CloudWatch Logs, or Bedrock memory. The concierge's temporary S3 object holds raw MIME only for the duration of the Lambda invocation before `finally` deletion; sender-address scrubbing reduces what the model sees (without claiming general PII redaction), while SES and the student's school mailbox still handle real addresses and delivered replies.
+2. **Near-zero idle cost & keeping routine retrieval off the model path:** Running Strands Agents directly inside an ephemeral **AWS Lambda** (`Node.js 22`, `512 MB`) scales to `$0` when idle. Deploying with `webPortal: false` omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, and Secrets Manager completely—cutting fixed AWS baseline cost by over **80%** (down to **`$1.90/month`** for `emailConcierge` with or without `emailPull`, zero Free Tier)—while pairing `emailPull: true` keeps deterministic code retrieval available even if the concierge is throttled or Bedrock is unavailable. Concierge limits bound request and token usage; they aren't an AWS spending cap.
 
 **Insert image 2 here using the Builder Center editor.**
 
 ---
 
-## Engineering the helper's 5-stage defense-in-depth pipeline
+## Engineering the 5-stage defense-in-depth pipeline
 
 Turning inbound email into an LLM trigger introduces risks: sender spoofing, mail loops, prompt injection, phishing amplification, and runaway token bills. Here is how each stage reduces those risks.
 
@@ -62,7 +62,7 @@ Our dedicated, stateless **18 KB `ConciergeAdmission` Lambda** (with **zero IAM 
 
 1. **Transport & malware verdicts:** `spfVerdict === "PASS"`, `dkimVerdict !== "FAIL"`, `spamVerdict === "PASS"`, and `virusVerdict === "PASS"`.
 2. **Single-header & domain check:** Rejects RFC 5322 duplicate `From:` header smuggling (`> 1` raw `From:` headers) and validates the single `From:` address against `schoolDomains`.
-3. **Strict envelope alignment (`Return-Path === From`):** SPF verifies the sending infrastructure for the envelope domain, not the person or mailbox. Requiring the normalized envelope and header addresses to match prevents accepting an unrelated SPF-passing domain with a forged school `From:` address. Recognized enterprise BATV bounce tags are normalized before comparison.
+3. **Strict envelope alignment (`Return-Path === From`):** SPF verifies the sending infrastructure for the envelope domain, not the person or mailbox. Requiring the normalized envelope and header addresses to match prevents accepting an unrelated SPF-passing domain with a forged school `From:` address. Recognized enterprise gateway BATV bounce tags (e.g. `prvs=<tag>=user@staff.example.edu`) are normalized strictly while preserving exact `local@domain` alignment.
 4. **Loop & list-reflection guards:** Drops messages containing `Auto-Submitted` (other than `no`), `Precedence: bulk|junk|list|auto_reply`, `X-Auto-Response-Suppress`, `Resent-From`, `List-Id`, or `List-Unsubscribe`.
 5. **Reply strictly to the verified `From` address:** `Reply-To` is ignored, and outbound replies set `Auto-Submitted: auto-replied`, `Precedence: auto_reply`, `X-Auto-Response-Suppress: All`, plus sanitized `In-Reply-To` and `References` threading headers.
 
@@ -94,9 +94,27 @@ The concierge can send a loop-safe, non-LLM reminder, limited to one per ten min
 
 Running an LLM behind an email address—especially a 1.1T frontier coding model like **Amazon Ergo 1.0**—means you must defend against two very different adversaries: **external attackers** (prompt injection, phishing link injection, spoofing) and **legitimate allowlisted users trying to free-ride** (emailing the concierge to solve Python homework or translate essays on your AWS bill).
 
-Inside `ConciergeProcessor`, a guardrail or scope refusal never triggers escalation. An in-scope model failure can trigger the configured fallback, or a deterministic reply if another model call isn't available.
+Here is the complete internal agent design and defense-in-depth protection flow inside `ConciergeProcessor`: a guardrail or scope refusal never triggers escalation, whereas an in-scope model failure can hand off to the configured fallback model or a `$0` deterministic reply if no model call is available.
 
 **Insert image 3 here using the Builder Center editor.**
+
+```mermaid
+flowchart TD
+    In["Sanitized email · neutral delimiters (email scrubbed, ≤ 1,200 chars)"] --> Guard{"Amazon Bedrock Guardrail · Pinned version, trace: disabled · PROMPT_ATTACK: HIGH + Denied Topics"}
+    Guard -->|"Blocked (0 LLM tokens)"| Refusal["Return fixed scope refusal (NEVER escalate to fallback model)"]
+    Guard -->|"Allowed"| Primary["Primary Strands Agent · ergo | nova2 | nova2-ergo-fallback · InvokeLimits: 3 turns, 1,024 out tok"]
+    Primary -->|"Valid in-scope answer"| Out["sanitizeConciergeReply() · Phishing URL Guard + BiDi strip + 1,500 cap"]
+    Primary -->|"On-policy scope refusal (isScopeRefusal / refusal / contentFiltered)"| Out
+    Primary -->|"Token budget exhausted"| Det["$0 Deterministic Fallback · Direct alias & OTP summary"]
+    Primary -->|"In-scope inability or error (escalate_to_advanced_model, modelCannotAnswer, maxTokens/limitTurns, tool/API error)"| HasFB{"nova2-ergo-fallback with remaining budget?"}
+    HasFB -->|"Yes"| Ergo["Fallback Strands Agent · Amazon Ergo 1.0 (us.amazon.ergo-1.0) · Same Guardrail + remaining budget"]
+    HasFB -->|"No"| Det
+    Ergo -->|"Answer or Guardrail refusal"| Out
+    Ergo -->|"Failed or budget exhausted"| Det
+    Out --> SES["Record exact token usage · SES reply strictly to verified From · Delete S3 MIME in finally"]
+    Refusal --> SES
+    Det --> SES
+```
 
 Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every request flows through four isolated defensive zones:
 
@@ -117,13 +135,13 @@ Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every r
 | **Direct & indirect prompt injection** | Bedrock Guardrail `PROMPT_ATTACK: HIGH` + neutral `--- Student Email ---` delimiters + `stripUntrustedUrlsFromText()` on tool bodies |
 | **Cross-account data access** | `account.id` bound in Lambda RAM closure—never exposed as a tool input parameter |
 | **Phishing link or BiDi spoofing in replies** | `sanitizeConciergeReply()` allows only portal `origin` and exact pre-verified `msg.link`, stripping all other URLs and BiDi control characters |
-| **Sensitive data exposure** | Keyed roster lookup, sender-address scrubbing, disabled trace and printer output, and temporary S3 staging with cleanup; these are not a guarantee against all PII reaching the model |
+| **Sensitive data exposure** | RAM-only KMS HMAC lookup + sender-address scrubbing + Guardrail `trace: "disabled"` + Amazon Ergo ZDR/ZOA on Bedrock + Strands `printer: false` + temporary S3 staging deleted in `finally` (with scheduled/lifecycle backup cleanup); these controls reduce exposure but do not guarantee against all PII in free-form email text reaching the model |
 
 ---
 
-## Composing the three independent student interfaces
+## Composing the three independent student interfaces (Zero-Free-Tier Cost Breakdown)
 
-`webPortal`, `emailPull`, and `emailConcierge` are **three independent boolean flags** in `mailbox.config.json`—enable any single interface, any pair (including `webPortal + emailPull` without Bedrock), or all three together on the same shared accounts and aliases.
+`webPortal`, `emailPull`, and `emailConcierge` are **three independent boolean flags** in `mailbox.config.json`—enable any single interface, any pair (including `webPortal + emailPull` without Bedrock), or all three together on the same shared accounts and aliases. When `webPortal: false`, CDK omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, and Secrets Manager completely (`webDomain` isn't even required).
 
 To prevent predictable-address spam and eliminate insecure default fallbacks, CDK **requires** explicit non-guessable 6–32 character `pullLocalPart` and `conciergeLocalPart` values whenever those flags are `true` (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, or `verify`), and you can rotate either address anytime by updating `mailbox.config.json` and running `cdk deploy`.
 
@@ -186,14 +204,24 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json \
 
 </SimpleTabs>
 
-| Enabled interface(s) | Student interfaces | Illustrative fixed monthly baseline |
-| - | - | - |
-| **`emailPull`** *(core + pull)* | Email pull (`<pullLocalPart>@`) | **$1.80** |
-| **`emailConcierge`** *(with or without `emailPull`)* | AI concierge (+ optional email pull) | **$1.90** |
-| **`webPortal`** *(with or without `emailPull`)* | Web portal (+ optional email pull) | **$11.20 through January 2027; ≈$9.50 from February 2027** |
-| **`webPortal` + `emailConcierge`** *(with or without `emailPull`)* | Web portal + AI concierge (+ optional email pull) | **$11.30 through January 2027; ≈$9.60 from February 2027** |
+### AWS service-by-service Zero-Free-Tier cost breakdown (`us-east-1`)
 
-These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off when `webPortal: true`. SES, compute, storage, and concierge model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all concierge turns and fallbacks; `emailPull` uses none. See the [cost and security guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) for the full composable rate breakdown.
+Monthly estimates assuming **ZERO AWS Free Tier** (`us-east-1` list prices, one billed Route 53 hosted zone, WAF enabled and Web Push off when `webPortal: true`, and a pilot workload of **500 concierge exchanges/month** plus optional **500 `emailPull` retrievals/month**). On **Amazon Ergo 1.0** (`us.amazon.ergo-1.0`), 500 exchanges averaging `≈1,773` measured tokens (`≈0.725M` input at `$1.00/1M` = `$0.73` + `≈0.16M` output at `$3.00/1M` = `$0.48`) cost **`$1.21/mo`**, compared to **`$0.82/mo`** on **Amazon Nova 2 Lite** (`us.amazon.nova-2-lite-v1:0`); **Amazon Bedrock Guardrail** adds **`≈$0.30/mo`** at 500 exchanges and **`$0.00/mo`** when idle (`emailPull` consumes `$0.00` in Bedrock tokens):
+
+| AWS Service (Zero Free Tier, `us-east-1`) | `emailConcierge` alone | `emailPull` + `emailConcierge` | `webPortal` + `emailConcierge` *(with or without `emailPull`)* |
+| - | - | - | - |
+| **AWS KMS** (1 HMAC-256 key) | $1.00 | $1.00 | $1.00 |
+| **Amazon Route 53** (1 public hosted zone) | $0.50 | $0.50 | $0.50 |
+| **Amazon CloudWatch Alarms** (`$0.30` core + `$0.10` concierge) | $0.40 | $0.40 | $0.40 |
+| **AWS Secrets Manager** (web origin proof secret) | $0.00 | $0.00 | $0.40 |
+| **AWS WAF** (ACL + 4 rules through Jan 2027 / protected distribution from Feb 2027) | $0.00 | $0.00 | $9.00 / ≈$7.30 |
+| **Fixed baseline (at zero traffic)** | **$1.90 / mo** | **$1.90 / mo** | **$11.30 / mo through Jan 2027; ≈$9.60 / mo from Feb 2027** |
+| **Amazon SES** (inbound + 256 KB chunks + outbound; `+$0.15` per 500 pulls) | ≈$0.39 | ≈$0.54 | ≈$0.44–$0.59 |
+| **Amazon Bedrock** (`us.amazon.ergo-1.0` `$1.21` + Guardrail `≈$0.30`; Nova 2 Lite `$0.82`; `$0` idle) | ≈$1.51 | ≈$1.51 | ≈$1.51 |
+| **Lambda, DynamoDB, S3, API Gateway, KMS API, CW Logs** *(+ CloudFront & WAF requests if web enabled)* | ≈$0.16 | ≈$0.18 | ≈$0.74 through Jan 2027 / ≈$0.34 from Feb 2027 |
+| **Estimated pilot total (500 Ergo 1.0 exchanges, Zero Free Tier)** | **≈$3.96 / mo** | **≈$4.13 / mo** | **≈$13.99–$14.14 / mo through Jan 2027; ≈$11.89–$12.04 / mo from Feb 2027** |
+
+For deployments without `emailConcierge`, the fixed baseline drops by `$0.10/mo` (one fewer CloudWatch alarm): **`emailPull` alone** is **`$1.80/mo`** fixed, and **`webPortal` alone** (or `webPortal + emailPull`) is **`$11.20/mo`** through January 2027 (**`≈$9.50/mo`** from February 2027). Starting February 1, 2027, AWS WAF switches from ACL/rule fees to a protected-resource hourly rate (estimated at 730 hours), and WAF usage at 100,000 requests + 1,000 CAPTCHAs drops from `$0.46` to `$0.06`. Estimate real model spend using observed input and output tokens across all concierge turns and fallbacks, and set AWS Budget alerts for your expected traffic. See the [cost and security guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) for the full composable rate breakdown.
 
 The two email paths share a residual risk: anyone with access to the student's school inbox may see delivered replies, even after the app stops serving the original message. For a deployment that must avoid creating mail copies of retrieved codes, enable `webPortal: true` with passkeys and keep `emailPull` and `emailConcierge` disabled. [Part 3](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) walks through that choice.
 

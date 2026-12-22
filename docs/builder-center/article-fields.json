@@ -12,12 +12,12 @@
     ],
     "inline_images": [
       {
-        "file": "assets/blog-v2-alias-rotation.png",
-        "alt": "A keyed roster lookup connects to one account with separate random aliases, and rotation keeps the old and new alias active during the grace window"
+        "file": "assets/infographic-closed-loop-rotation.jpg",
+        "alt": "How Closed-Loop Zero-PII Aliases and Two-Phase Rotation Work"
       },
       {
-        "file": "assets/blog-v2-shared-architecture.png",
-        "alt": "Shared staff and alias pipelines with three student interface options: deterministic email, passkey web, and AI helper"
+        "file": "assets/aws-architecture-diagram.jpg",
+        "alt": "AWS Zero-PII Alias Inbox — Serverless Architecture & 3 Independent Interfaces"
       },
       {
         "file": "assets/ui-sign-in.png",
@@ -50,12 +50,12 @@
         "alt": "Live threaded reply from the Zero-PII AI Email Concierge in Outlook"
       },
       {
-        "file": "assets/blog-v2-helper-pipeline.png",
-        "alt": "The metadata-only myinbox route bypasses the helper's temporary staging, model, and tools"
+        "file": "assets/infographic-ai-concierge-flow.jpg",
+        "alt": "Zero-PII AI Email Concierge: 5-Stage Security & Token Budget Flow"
       },
       {
-        "file": "assets/blog-v2-agent-routing.png",
-        "alt": "The helper sanitizes inputs and outputs, never escalates a safety refusal, and falls back to a deterministic summary when model calls are unavailable"
+        "file": "assets/diagram-concierge-agent-design.jpg",
+        "alt": "Zero-PII Strands Agent Design & Defense-in-Depth Protection"
       }
     ]
   },
@@ -72,16 +72,16 @@
     ],
     "inline_images": [
       {
-        "file": "assets/blog-v2-ses-routing.png",
-        "alt": "SES evaluates the alias rule, then the exact myinbox and helper rules. Only the helper can invoke Bedrock."
+        "file": "assets/aws-email-pull-architecture.jpg",
+        "alt": "One Domain, Three Isolated Amazon SES Receipt Rules — Alias Intake, Metadata-Only emailPull, and Isolated emailConcierge"
       },
       {
         "file": "assets/blog-v2-first-sign-in.png",
-        "alt": "First request activates the account and returns aliases; a later request pulls the code after the classroom service sends it to the alias."
+        "alt": "First Sign-In — Pending Account Activation & Deterministic Email Pull"
       },
       {
         "file": "assets/blog-v2-code-lifetime.png",
-        "alt": "Three independent controls: the outside service determines credential validity, the app enforces a 15-minute retrieval window, and the school controls retention of delivered replies."
+        "alt": "Verification Code Lifetime — Validity, 15-Minute Cutoff & Retention"
       }
     ]
   }

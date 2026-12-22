@@ -11,7 +11,9 @@
 
 ## AWS architecture
 
-The site, staff API, inbound verification email, and opt-in AI Email Concierge have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
+![AWS Zero-PII Alias Inbox — Serverless Architecture & 3 Independent Interfaces](images/aws-architecture-diagram.jpg)
+
+The site, staff API, inbound verification email, deterministic email pull (`emailPull`), and opt-in AI Email Concierge (`emailConcierge`) have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
 
 Enable any combination of the three independent student interfaces (`webPortal`, `emailPull`, `emailConcierge`) in `mailbox.config.json` or with `-c webPortal=... -c emailPull=... -c emailConcierge=...` (at least one must be `true`; see [independent student interfaces](../README.md#independent-student-interfaces--required-settings)). When `webPortal` is `false`, CloudFront, WAF, the student HTTP API, AppSync Events, and Web Push are omitted completely. Both `pullLocalPart` and `conciergeLocalPart` must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks. The staff API and per-system alias pipeline remain in every deployment.
 
@@ -47,7 +49,13 @@ flowchart LR
     AppSync --> RTAuth["RealtimeAuthorizer Lambda<br/>Read-only RT#* + ACCOUNT#* check"]
     RTAuth --> State
     Student -->|"Read account inbox"| Messages
-    School -->|"Optional: email <conciergeLocalPart>@..."| ConciergeRule["SES concierge receipt rule"]
+    School -->|"Optional (emailPull): pull-<random>@..."| PullRule["SES pull receipt rule<br/>Metadata-only (no S3 / Bedrock)"]
+    PullRule --> EmailPull["EmailPull Lambda<br/>DMARC PASS + Pre-KMS 60/m breaker"]
+    EmailPull --> KMS
+    EmailPull --> State
+    EmailPull --> Messages
+    EmailPull -->|"Verified From only"| Sending
+    School -->|"Optional (emailConcierge): ask-<random>@..."| ConciergeRule["SES concierge receipt rule"]
     ConciergeRule --> ConciergeGate["ConciergeAdmission Lambda<br/>SPF + aligned envelope + loop guard"]
     ConciergeGate --> Concierge["ConciergeProcessor Lambda<br/>Strands Agents SDK + rate/token limits"]
     Concierge --> KMS
