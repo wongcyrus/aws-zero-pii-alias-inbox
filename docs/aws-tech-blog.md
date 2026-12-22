@@ -62,14 +62,14 @@ A core design principle of AWS Zero-PII Alias Inbox is **strict separation of en
 ![AWS Zero-PII Alias Inbox Serverless Architecture with Zero-PII AI Email Concierge](images/aws-architecture-diagram.jpg)
 
 ### 1. Public web & authentication plane
-- **Amazon Route 53 & AWS Certificate Manager (ACM):** Terminates TLS 1.2+ on a dedicated web subdomain (`https://mailbox.example.edu`) without modifying the parent domain's existing web or mail records.
-- **Amazon CloudFront & AWS WAF:** Serves static web assets from a private **Amazon S3** bucket via Origin Access Control (OAC) with strict response headers (`Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS). AWS WAF protects the distribution with:
+- **Amazon Route 53 & AWS Certificate Manager (ACM):** Terminates TLS 1.2+ on a dedicated, auto-randomized web subdomain (`https://web-<12hex>.example.edu` unless a custom non-guessable `--web-subdomain` is explicitly provided—never a predictable default like `mailbox.` or `portal.`) without modifying the parent domain's existing web or mail records.
+- **Amazon CloudFront & AWS WAF:** Serves static web assets from a private **Amazon S3** bucket via Origin Access Control (OAC) with strict response headers (`Content-Security-Policy: default-src 'self'` plus a wildcard in-region AppSync Events host `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` when real-time push is enabled so zero AWS tenant IDs leak before sign-in, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, HSTS). AWS WAF protects the distribution with:
   - Mandatory **CAPTCHA** on `POST /api/email-code/start` and `/captcha.html`
   - Burst **CAPTCHA** (30 requests per 5 minutes per IP) on `POST /api/email/start`
   - An IP-based **rate-limit block** (120 `POST` requests per 5 minutes per IP, plus 300 all-method requests per 5 minutes per IP) across `/api/*`
 - **Runtime origin-proof enforcement:** CloudFront attaches a high-entropy `x-mailbox-origin-proof` header to `/api/*` origin requests. The `StudentApi` **AWS Lambda** function retrieves and caches the secret from **AWS Secrets Manager** at runtime and verifies it with constant-time comparison (`crypto.timingSafeEqual`), rejecting direct API Gateway calls that attempt to bypass CloudFront and AWS WAF.
 - **Passwordless WebAuthn Passkeys + optional Email Code fallback:** Sessions use `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), strict `Origin` validation, and `application/json` enforcement. One-time email codes use atomic DynamoDB conditional updates to enforce a 5-guess limit and 5-minute lifetime.
-- **Boolean-only feature discovery (`GET /api/config`):** Public `GET /api/config` returns only boolean login-UI switches (`emailRecovery`, `schoolEmailOtp`, `captchaProtection`, optional `webPush`, and optional `realtimeEnabled`) and never exposes service email addresses or AppSync hostnames before sign-in. Students receive `PullAddress` or `ConciergeAddress` privately from staff or invitation emails.
+- **Boolean-only feature discovery (`GET /api/config`):** Public `GET /api/config` returns only boolean login-UI switches (`emailRecovery`, `schoolEmailOtp`, `captchaProtection`, optional `webPush`, and optional `realtimeEnabled`) and never exposes service email addresses (`pullLocalPart`, `conciergeLocalPart`) or AppSync hostnames before sign-in. Students receive `PullAddress` or `ConciergeAddress` privately from staff or invitation emails.
 
 ### 2. Isolated staff administration plane
 - **Dedicated `StaffApi` HTTP API Gateway:** Staff allowlist provisioning, invitations, rotations, revocations, and roster exports run on a separate HTTP API with its own throttling pool and **AWS IAM (SigV4)** authorization (`HttpIamAuthorizer`).
@@ -243,7 +243,15 @@ You can enable **any combination** of the three independent student interfaces�
 | :--- | :--- | :--- | :--- |
 | **`emailPull`** | Deterministic, metadata-only email retrieval (`EmailPull` + pre-KMS 60/min breaker; no S3 request staging or Bedrock) | Core settings (`zoneId`, `zoneName`, `mailDomain`, `schoolDomains`, `systems`, `senders`) **+** `pullLocalPart` (6–32 chars, non-guessable, zero fallback) | `manageSenderDmarc`, `activeReceiptRuleSet` |
 | **`emailConcierge`** | Zero-PII AI Email Concierge (Strands + Ergo 1.0 / Nova 2 + Bedrock Guardrail) | Core settings **+** `conciergeLocalPart` (6–32 chars, non-guessable, must differ from `pullLocalPart`) | `conciergeModelMode`, `conciergeModelId`, `conciergeLimits`, `conciergeGuardrail` |
-| **`webPortal`** | Passkey / Email OTP Web Portal (CloudFront + WAF + Secrets Manager + StudentApi + AppSync Events) | Core settings **+** `webDomain` | `captchaProtection`, `schoolEmailOtp`, `schoolEmailRecovery`, `webPush`, `realtimeEvents` |
+| **`webPortal`** | Passkey / Email OTP Web Portal (CloudFront + WAF + Secrets Manager + StudentApi + AppSync Events) | Core settings **+** `webDomain` (auto-randomized `web-<12hex>.<zoneName>` in quick setup; predictable names like `mailbox`/`portal` rejected) | `captchaProtection`, `schoolEmailOtp`, `schoolEmailRecovery`, `webPush`, `realtimeEvents` |
+
+### Cryptographic endpoint randomization (zero constant defaults) & why it is safer
+
+Every student-facing endpoint follows one rule: **"unless specified, auto-random — never a default constant."**
+
+- **How it works:** In `scripts/deploy-mailbox.ts`, any enabled interface (`--web`, `--pull`, `--concierge`) without an explicit custom flag (`--web-subdomain`, `--pull-local-part`, `--concierge-local-part`) automatically generates a fresh **48-bit cryptographic random identifier** (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`). Predictable or guessable names (`mailbox`, `myinbox`, `helper`, `portal`, `login`, `admin`, `support`, `verify`, etc.) are rejected, and Lambda handlers fail closed if their required environment variables are missing. To rotate any combination of enabled endpoints later, run `npm run randomize-endpoints -- mailbox.config.json [--web] [--pull] [--concierge] [--all] [--dry-run]` followed by `npx cdk deploy StudentMailbox -c config=mailbox.config.json`.
+- **Why email endpoints (`pull-<12hex>@`, `ask-<12hex>@`) are much safer:** Amazon SES receipt rules are private inside AWS and never appear in DNS or Certificate Transparency (CT) logs. Removing guessable defaults (`myinbox@`, `helper@`) eliminates opportunistic bot/scanner probing and trims Lambda, KMS, S3, and Bedrock flood surface. Neither address is ever shipped in `web/` or returned by unauthenticated `GET /api/config` (which returns booleans only, while CloudFront's CSP uses the wildcard in-region host `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` so zero AWS tenant IDs leak before login). Rotating either address is an instant cutover with zero impact on student accounts, aliases, passkeys, DynamoDB, or KMS.
+- **Why the web endpoint (`web-<12hex>.<zoneName>`) is safer — and its honest boundary:** Auto-randomization eliminates predictable `mailbox.` / `portal.` targets, resists Route 53 DNS enumeration (Route 53 disables `AXFR`, and 48-bit random labels cannot be brute-forced over DNS), and makes retiring a spammed URL easy. Be realistic about the boundary: public ACM certificates are logged in global Certificate Transparency (CT) logs (`crt.sh`), and rotating `webDomain` changes the WebAuthn `rpID` (requiring students to re-register passkeys after `cdk deploy`, while accounts, aliases, and school email-code sign-in remain intact). Real web defense therefore still rests on **AWS WAF**, **Secrets Manager origin proof**, **WebAuthn passkey / allowlisted OTP auth**, and **boolean-only `/api/config`**.
 
 **AWS account & DNS prerequisites:**
 - Deploy in **`us-east-1`** (required for CloudFront ACM certificates, Amazon SES inbound receiving, and cross-region Bedrock inference).
@@ -292,9 +300,16 @@ Example `mailbox.config.json` snippet enabling all three independent interfaces:
 Deploy any combination of interfaces (quick setup or advanced CDK):
 
 ```sh
-# Quick setup: combine --web, --pull, and/or --concierge freely (non-guessable local parts required)
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --concierge --concierge-local-part ask-9q3w8n
-AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+# Quick setup: combine --web, --pull, and/or --concierge freely (auto-randomizes 48-bit web-<12hex>, pull-<12hex>, ask-<12hex> unless specified)
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --concierge
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --pull --concierge
+
+# Or specify custom non-guessable names (predictable defaults like mailbox/portal/myinbox/helper are rejected):
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --web-subdomain web-5m8x2q --pull --pull-local-part pull-7k4m2p --concierge --concierge-local-part ask-9q3w8n
+
+# Rotate any enabled endpoint combination in mailbox.config.json (add --dry-run to preview)
+npm run randomize-endpoints -- mailbox.config.json --pull --concierge
+npx cdk deploy StudentMailbox -c config=mailbox.config.json
 
 # Or advanced CDK deploy with independent boolean overrides
 npx cdk deploy StudentMailbox -c config=mailbox.config.json -c webPortal=false -c emailPull=false -c emailConcierge=true

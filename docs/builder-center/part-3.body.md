@@ -2,7 +2,7 @@
 
 A student opens a cloud lab and enters the alias assigned to that lab. The service sends a sign-in code to the alias, not to the student's school address. Now the student needs that code. A second website can solve this, and so can an AI email concierge, but neither is necessary: the student already has a school inbox.
 
-Send a message to the deployment's configured non-guessable pull address (**`<pullLocalPart>@<mailDomain>`**, required as an explicit 6–32 character local part with zero default or fallback) from the approved school address. No command or special subject is needed; the system never stages or reads the message body. The reply lists active classroom aliases and recent verification codes or approved links. If the student never asks, the service's verification mail never reaches their school inbox. That is the difference between **on-demand retrieval** and forwarding.
+Send a message to the deployment's configured non-guessable pull address (**`pull-<12hex>@<mailDomain>`**, auto-generated as a 48-bit cryptographic random local part by quick setup unless explicitly overridden—with zero constant defaults or fallbacks) from the approved school address. No command or special subject is needed; the system never stages or reads the message body. The reply lists active classroom aliases and recent verification codes or approved links. If the student never asks, the service's verification mail never reaches their school inbox. That is the difference between **on-demand retrieval** and forwarding.
 
 ## One domain, three mail routes
 
@@ -18,7 +18,19 @@ AWS CDK deploys an explicit, ordered **Amazon SES Receipt Rule Set** (`student-m
 2. **Rule #2 — `student-mailbox-pull` (`after: student-mailbox-inbound`, `recipients: [PullAddress]`, `emailPull: true`):** Matches only the exact configured `PullAddress` (`<pullLocalPart>@<mailDomain>`) and executes a single synchronous **`RequestResponse`** Lambda action (`EmailPull`). There is **no S3 action**, **no MIME body parsing**, and **no Amazon Bedrock call**. `EmailPull` always returns `STOP_RULE_SET` so no downstream rule ever touches a pull request.
 3. **Rule #3 — `student-mailbox-concierge` (`after: student-mailbox-pull` when pull is on, else `after: student-mailbox-inbound`; `recipients: [ConciergeAddress]`, `emailConcierge: true`):** Matches only the distinct configured `ConciergeAddress` (`<conciergeLocalPart>@<mailDomain>`) and runs its own isolated pipeline: `ConciergeAdmission` (`RequestResponse`, returning `STOP_RULE` on reject) → `RawStaging` S3 (`mail/` prefix) → `ConciergeProcessor` (`Event`, Strands Agents SDK + Amazon Bedrock + pinned Guardrail).
 
-Both `pullLocalPart` and `conciergeLocalPart` must be explicitly configured as non-guessable 6–32 character local parts (zero default fallbacks, and CDK rejects deployments where both are enabled with the same local part). Rotating either address requires only updating `mailbox.config.json` and running `cdk deploy`: CloudFormation updates the SES receipt rules, IAM `ses:FromAddress` conditions, and Lambda environment variables together without touching DynamoDB state or KMS keys.
+### Why randomizing `pullLocalPart` (and service endpoints) is safer
+
+Quick setup (`npm run deploy:mailbox -- example.edu --pull`, `--concierge`, `--web` in any combination) automatically generates fresh **48-bit cryptographic random endpoints** (`pull-<12hex>`, `ask-<12hex>`, `web-<12hex>.<zoneName>`) for any enabled interface not explicitly named via `--pull-local-part`, `--concierge-local-part`, or `--web-subdomain`. CDK enforces non-guessable 6–32 character local parts with **zero default constants** (rejecting predictable names like `myinbox`, `helper`, `inbox`, `mailbox`, `portal`, `admin`, `support`, or `verify`, and rejecting duplicate `pullLocalPart` and `conciergeLocalPart` values), while Lambda handlers fail closed if their address env vars are unset.
+
+- **Private SES receipt rules eliminate guessable targets:** Unlike public HTTPS certificates logged in global Certificate Transparency (CT) logs, **Amazon SES receipt rules stay private inside AWS**—they never appear in public DNS or CT logs. Removing constant defaults like `myinbox@` prevents attackers and scanners from guessing your retrieval address to hammer `EmailPull` or probe your domain, and neither `pullLocalPart` nor `conciergeLocalPart` is ever exposed in the web portal or unauthenticated `GET /api/config` (which returns booleans only).
+- **Layered with DMARC `PASS`, pre-KMS circuit breaker, and one-command rotation:** Randomization pairs with strict DMARC `PASS` + `Return-Path === From` verification and the pre-KMS 60/min fleet circuit breaker (`RATE#PULL#MIN#*`). If a pull address is ever leaked, one command rotates it in `≈1 minute` without touching student accounts, aliases, passkeys, DynamoDB state, or KMS keys—CloudFormation updates the SES receipt rules, IAM `ses:FromAddress` conditions, and Lambda environment variables atomically:
+
+```bash
+npm run randomize-endpoints -- mailbox.config.json --pull
+npx cdk deploy StudentMailbox -c config=mailbox.config.json
+```
+
+- **Honest security boundary for `webDomain` randomization:** When `webPortal: true` is also enabled, auto-randomizing `webDomain` (`web-<12hex>.<zoneName>`) is defense-in-depth: it eliminates predictable `mailbox.`/`portal.` targets and stops DNS guessing (Route 53 disables `AXFR`, so 48-bit random labels cannot be zone-transferred or brute-forced over DNS). Unlike private SES receipt rules, however, public ACM certificates still appear in global CT logs (`crt.sh`), and rotating `webDomain` via `npm run randomize-endpoints -- mailbox.config.json --web` changes the WebAuthn `rpID` (requiring students to re-enroll passkeys). Real web defense therefore still rests on AWS WAF, Secrets Manager origin proof, passkey/OTP authentication, and boolean-only `/api/config`.
 
 ### Least-privilege IAM boundaries for `EmailPull`
 

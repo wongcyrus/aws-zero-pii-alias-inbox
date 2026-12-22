@@ -58,11 +58,11 @@ All deployments share staff administration and verification-mail processing. AWS
 **Insert image 2 here using the Builder Center editor.**
 
 1. **Plane 1 — Public Web, Auth & Real-Time Push (`webPortal: true`):**
-   - **Amazon Route 53 + AWS Certificate Manager (ACM) + Amazon CloudFront + Amazon S3 (OAC):** Serves a zero-framework HTML/TypeScript/CSS portal with strict CSP (`default-src 'self'`), HSTS, `X-Frame-Options: DENY`, and `no-referrer`.
+   - **Amazon Route 53 + AWS Certificate Manager (ACM) + Amazon CloudFront + Amazon S3 (OAC):** Serves a zero-framework HTML/TypeScript/CSS portal on an auto-randomized subdomain (`web-<12hex>.<zoneName>` unless a custom non-guessable `--web-subdomain` is provided) with strict CSP (`default-src 'self'`, plus wildcard in-region `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` when real-time push is enabled so zero AWS tenant IDs leak before sign-in), HSTS, `X-Frame-Options: DENY`, and `no-referrer`.
    - **Optional AWS WAF:** When `captchaProtection: true`, WAF enforces CAPTCHA on `/api/email-code/start` and recovery bursts plus IP rate limits on `/api/*`.
    - **Runtime origin-proof via AWS Secrets Manager:** CloudFront attaches an `x-mailbox-origin-proof` header stored in Secrets Manager; `StudentApi` verifies it with `timingSafeEqual` so attackers cannot bypass WAF by calling API Gateway directly.
    - **Passwordless WebAuthn Passkeys + optional 8-digit Email OTP:** `__Host-mailbox` cookies (`Secure; HttpOnly; SameSite=Strict`), atomic 5-guess / 5-minute OTP caps, and boolean-only `GET /api/config` login-UI switches (never exposing service email addresses or AppSync hostnames before sign-in).
-   - **Real-time push via AWS AppSync Events (`realtimeEvents: true`, `$0.00/mo` fixed idle cost):** Public `GET /api/config` exposes only `realtimeEnabled: true`; authenticated `POST /api/realtime/token` returns the AppSync hostnames and a 15-minute subscribe-only token (keeping cookies out of WebSocket headers and AWS hostnames private until sign-in), `RealtimeAuthorizer` checks `RT#*` + `ACCOUNT#*` read-only, the `inbox` namespace `onSubscribe` handler locks each browser to `/inbox/<accountId>`, and `MailProcessor` alone holds IAM `appsync:EventPublish` to emit a payload-free `{"type":"new-mail"}` signal.
+   - **Real-time push via AWS AppSync Events (`realtimeEvents: true`, `$0.00/mo` fixed idle cost):** Public `GET /api/config` exposes only `realtimeEnabled: true` while CloudFront CSP uses the wildcard `wss://*.appsync-realtime-api.us-east-1.amazonaws.com`; authenticated `POST /api/realtime/token` returns the AppSync hostnames and a 15-minute subscribe-only token (keeping cookies out of WebSocket headers and AWS tenant IDs private until sign-in), `RealtimeAuthorizer` checks `RT#*` + `ACCOUNT#*` read-only, the `inbox` namespace `onSubscribe` handler locks each browser to `/inbox/<accountId>`, and `MailProcessor` alone holds IAM `appsync:EventPublish` to emit a payload-free `{"type":"new-mail"}` signal.
 2. **Plane 2 — Isolated Staff Admin & Zero-PII Outbound Feedback (Always On):**
    - Dedicated `StaffApi` HTTP API with **AWS IAM (SigV4)** authorization. `AdminImport` and `AllowlistExport` hash emails in Lambda RAM via **AWS KMS `GenerateMac` (`HMAC_256`)** and enforce `dynamodb:LeadingKeys` IAM scoping (`StudentApi` has zero write access to `ALIAS#*`).
    - All outbound-sending Lambdas (`AdminImport`, `StudentApi`, `EmailPull`, `ConciergeProcessor`) restrict IAM `ses:Recipients` strictly to `*@<schoolDomain>` (`ForAllValues:StringLike` + `Null: false`) and lock `ses:FromAddress` to their exact sender address.
@@ -80,6 +80,19 @@ All deployments share staff administration and verification-mail processing. AWS
 Staff import the roster and reserve aliases. A student emails the deployment's configured `PullAddress` from their approved school address; no command or special subject is required. The handler checks SES sender and malware verdicts, requires the envelope sender to match `From`, enforces a pre-KMS fleet circuit breaker, and uses the keyed roster lookup. The first valid request activates a pending account. The reply goes only to the matched school address, ignoring `Reply-To`, with one reply attempt per account per minute.
 
 The school mailbox is now part of the authentication boundary. A delivered reply can outlive the app's 15-minute window; deleting a message from the app does not remove that reply or invalidate the service's code. Test from each school's actual mail gateway before rollout. [Part 3](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) explains how to choose between email and web retrieval.
+
+### Cryptographic endpoint randomization: zero constant defaults and why it is safer
+
+Hardcoded default endpoints (`mailbox.example.edu`, `myinbox@`, `helper@`) turn every deployment into a predictable target for automated scanners. AWS Zero-PII Alias Inbox enforces one rule across every student interface: **"unless specified, auto-random — never a default constant."**
+
+- **How it works:** In `scripts/deploy-mailbox.ts`, any enabled interface (`--web`, `--pull`, `--concierge`) without an explicit custom flag (`--web-subdomain`, `--pull-local-part`, `--concierge-local-part`) automatically generates a fresh **48-bit cryptographic random identifier** (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`). Common or guessable names (`mailbox`, `myinbox`, `helper`, `portal`, `login`, `admin`, `support`, `verify`, etc.) are rejected, and Lambda handlers fail closed if their required environment variables are missing. Any enabled combination can be rotated in one command with `npm run randomize-endpoints -- mailbox.config.json [--web] [--pull] [--concierge] [--all] [--dry-run]`, followed by `npx cdk deploy StudentMailbox -c config=mailbox.config.json`.
+- **Why email endpoints (`pull-<12hex>@`, `ask-<12hex>@`) are much safer:** Amazon SES receipt rules live privately inside AWS and never appear in DNS or Certificate Transparency (CT) logs. Removing guessable defaults (`myinbox@`, `helper@`) eliminates opportunistic bot/scanner probing and cuts Lambda, KMS, S3, and Bedrock flood surface. Neither address is ever shipped in `web/` or returned by unauthenticated `GET /api/config` (which returns boolean switches only, while CloudFront CSP uses the wildcard in-region host `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` so zero AWS tenant IDs leak before login). Rotating either address is an instant cutover with zero impact on student accounts, aliases, passkeys, DynamoDB, or KMS.
+- **Why the web endpoint (`web-<12hex>.<zoneName>`) is safer — and its honest security boundary:** Randomizing the portal subdomain eliminates predictable `mailbox.` / `portal.` targets, resists Route 53 DNS enumeration (Route 53 disables `AXFR`, and 48-bit random labels cannot be brute-forced over DNS), and makes retiring a spammed URL easy. Be honest about the boundary: public ACM certificates are logged in global Certificate Transparency (CT) logs (`crt.sh`), and rotating `webDomain` changes the WebAuthn `rpID` (requiring students to re-register passkeys after `cdk deploy`, while accounts, aliases, and school email-code sign-in remain intact). Real web defense therefore still rests on **AWS WAF**, **Secrets Manager Origin Proof**, **passkey / allowlisted OTP authentication**, and **boolean-only `/api/config`**.
+
+| Endpoint | Where it appears publicly | Why randomization helps | Honest boundary & rotation impact |
+| - | - | - | - |
+| **Email (`pull-<12hex>@`, `ask-<12hex>@`)** | Nowhere (SES receipt rules are private inside AWS; absent from DNS, CT logs, `web/`, and `GET /api/config`) | Eliminates opportunistic `myinbox@` / `helper@` scanner probing and cuts Lambda, KMS, S3, and Bedrock flood surface | Instant cutover with zero impact on student accounts, aliases, passkeys, DynamoDB, or KMS |
+| **Web (`web-<12hex>.<zoneName>`)** | Public ACM certificate appears in global CT logs (`crt.sh`); hidden from DNS enumeration (Route 53 disables `AXFR`) | Eliminates predictable `mailbox.` / `portal.` targets, defeats DNS brute-forcing, and makes retiring a spammed URL easy | Rotating `webDomain` changes WebAuthn `rpID` (passkey re-enrollment required); real defense rests on WAF, Secrets Manager Origin Proof, passkey/OTP auth, and boolean-only `/api/config` |
 
 ### Zero-PII SES bounce, complaint & sending-pacing controls
 
@@ -155,13 +168,15 @@ AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --web --web-subdo
 <SimpleTab name="Advanced CDK Deploy">
 
 ```bash
-# Optional: rotate enabled endpoints in mailbox.config.json (--pull --concierge keeps passkeys; --all also rotates webDomain)
+# Optional: rotate any enabled endpoint combination in mailbox.config.json (add --dry-run to preview)
 npm run randomize-endpoints -- mailbox.config.json --pull --concierge
+# Or rotate all enabled endpoints including webDomain (note: changes WebAuthn rpID):
+npm run randomize-endpoints -- mailbox.config.json --all --dry-run
 
-# Use your existing private config, or override interface booleans directly
+# Apply updated endpoints or override interface booleans directly
 npm run build
 npx cdk diff -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=false
-npx cdk deploy -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=false
+npx cdk deploy StudentMailbox -c config=mailbox.config.json
 ```
 
 </SimpleTab>

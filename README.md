@@ -142,17 +142,27 @@ Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"
   - Per-user & global request caps (`cooldownSeconds: 30`, `maxRequestsPerHour: 15`, `maxRequestsPerDay: 50`, `globalMaxRequestsPerDay: 1000`) — sends a helpful `$0` non-LLM rate-limit reminder (capped at 1 per 10 minutes per user) with the web portal link; unknown/disabled senders are silently dropped.
   - Per-user & global LLM token caps (`maxInputChars: 1200`, `maxOutputTokens: 1024`, `maxToolTurns: 3`, `maxTokensPerUserPerDay: 15000`, `globalMaxTokensPerDay: 300000`) enforced via DynamoDB TTL counters and Strands `InvokeLimits` — falls back to a `$0` deterministic plain-text summary when the daily token budget is exhausted or Bedrock is unavailable.
 
-### Rotating endpoints (`webDomain` / `pullLocalPart` / `conciergeLocalPart`)
+### Cryptographic endpoint randomization & rotation (why it is safer)
 
-In `mailbox.config.json`, `webDomain`, `pullLocalPart`, and `conciergeLocalPart` have **zero defaults or fallbacks**—CDK requires explicit values whenever their interface is enabled (rejecting common or reserved local parts like `helper`, `myinbox`, `inbox`, `admin`, `support`, `verify`), and the Lambda handlers fail closed if their environment variables are missing. Quick setup (`npm run deploy:mailbox`) auto-generates fresh 48-bit random values for every enabled interface unless you specify explicit custom flags.
+In `mailbox.config.json`, `webDomain`, `pullLocalPart`, and `conciergeLocalPart` have **zero constant defaults or fallbacks**—"unless specified, auto-random, never a default constant." In `scripts/deploy-mailbox.ts`, any enabled interface (`--web`, `--pull`, `--concierge`) without an explicit custom flag (`--web-subdomain`, `--pull-local-part`, `--concierge-local-part`) automatically generates a fresh **48-bit cryptographic random identifier** (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`). Common or guessable names (`mailbox`, `myinbox`, `helper`, `portal`, `login`, `admin`, `support`, `verify`, and other reserved labels) are rejected at config/CLI validation time, and the Lambda handlers fail closed if their environment variables are missing.
 
-To rotate any enabled endpoint in your private `mailbox.config.json` at any time:
+**Why it is safer (honest threat model):**
+
+- **Email endpoints (`pull-<12hex>@<mailDomain>`, `ask-<12hex>@<mailDomain>`):**
+  - **Private inside AWS:** Amazon SES receipt rules never appear in public DNS records or Certificate Transparency (CT) logs. Removing guessable defaults (`myinbox@`, `helper@`) eliminates opportunistic bot/scanner probing and reduces Lambda, KMS, S3, and Bedrock flood surface.
+  - **Zero pre-login leakage:** Neither address is ever shipped in `web/` or returned by unauthenticated `GET /api/config` (which returns boolean login-UI switches only, while CloudFront's CSP uses the wildcard in-region AppSync Events host `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` so zero AWS tenant IDs leak before login). Students receive `PullAddress` or `ConciergeAddress` privately from staff or in invitation emails.
+  - **Instant, zero-impact rotation:** Rotating `--pull` or `--concierge` is an immediate cutover—the old address stops matching the SES receipt rule right away—with zero impact on student accounts, aliases, passkeys, DynamoDB tables, or KMS keys.
+- **Web endpoint (`web-<12hex>.<zoneName>`):**
+  - **Eliminates predictable targets & resists DNS enumeration:** Replaces guessable `mailbox.` / `portal.` hostnames, resists Route 53 DNS enumeration (Route 53 disables zone transfers / `AXFR`, and 48-bit random labels cannot be brute-forced over DNS), and makes retiring a spammed URL straightforward.
+  - **Honest security boundary:** Public ACM TLS certificates are recorded in global Certificate Transparency (CT) logs (such as `crt.sh`), and rotating `webDomain` changes the WebAuthn Relying Party ID (`rpID`), requiring students to re-register passkeys after `cdk deploy` (their accounts, aliases, and school email-code sign-in remain intact). Real web defense therefore still rests on **AWS WAF**, the **Secrets Manager origin-proof header**, **WebAuthn passkey / allowlisted OTP authentication**, and **boolean-only `/api/config`**.
+
+To rotate any combination of enabled endpoints in your private `mailbox.config.json` in one command:
 
 ```sh
 # 1. Rotate email service addresses only (zero passkey impact; add --dry-run to preview first)
 npm run randomize-endpoints -- mailbox.config.json --pull --concierge
 
-# Or rotate every enabled endpoint including webDomain (or target --web alone):
+# Or rotate any combination including webDomain (or preview with --dry-run):
 npm run randomize-endpoints -- mailbox.config.json --all
 npm run randomize-endpoints -- mailbox.config.json --web --dry-run
 
@@ -162,12 +172,9 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json
 
 `npm run randomize-endpoints` validates the file with `parseConfig`, updates only the requested enabled targets while preserving all other fields, writes atomically with mode `0600`, and fails clearly if you request a disabled interface.
 
-- **Email address rotation (`--pull` / `--concierge`):** Zero impact on student accounts, aliases, passkeys, DynamoDB tables, or KMS keys. Rotation is an **immediate cutover**: once deployed, the old service address stops matching the SES receipt rule right away. Share the new `PullAddress` / `ConciergeAddress` stack output privately with students (public `GET /api/config` returns only boolean login-UI switches and never publishes service email addresses or AppSync hostnames).
-- **Web portal hostname rotation (`--web` / `--all`):** Changing `webDomain` changes the WebAuthn Relying Party ID (`rpID`), so existing passkeys bound to the old hostname stop working and students will need to re-register passkeys after `cdk deploy` (their accounts, aliases, and school email-code sign-in remain intact). Also note that public ACM TLS certificates for `webDomain` are recorded in public Certificate Transparency (CT) logs—randomizing `webDomain` eliminates guessable defaults like `mailbox.` or `portal.`, while actual access control remains enforced by WebAuthn passkeys, allowlisted school OTP, AWS WAF CAPTCHA, and the runtime CloudFront origin-proof secret.
-
 ### Optional browser notifications & real-time inbox push (AWS AppSync Events)
 
-Whenever `webPortal: true` is enabled, live inbox updates use **AWS AppSync Events** (`realtimeEvents: true` by default, `$0.00/mo` fixed idle cost, `$0.08 / 1M` connection-minutes) instead of 5-second HTTP polling. Public `GET /api/config` exposes only a `realtimeEnabled: true` boolean switch (never AWS AppSync hostnames before sign-in); after sign-in, authenticated `POST /api/realtime/token` returns the AppSync hostnames alongside a short-lived (15-min), per-account rate-limited subscribe-only token (keeping the `__Host-mailbox` cookie out of WebSocket headers), `RealtimeAuthorizer` verifies active account + matching `epoch` (60s cache TTL, read-only on `RT#*` and `ACCOUNT#*`), the `inbox` namespace `onSubscribe` handler locks every browser strictly to `/inbox/<accountId>` (blocking cross-student and wildcard subscriptions), and `MailProcessor` alone holds IAM `appsync:EventPublish` to send a payload-free `{"type":"new-mail"}` signal (zero PII or OTPs over WebSocket).
+Whenever `webPortal: true` is enabled, live inbox updates use **AWS AppSync Events** (`realtimeEvents: true` by default, `$0.00/mo` fixed idle cost, `$0.08 / 1M` connection-minutes) instead of 5-second HTTP polling. Public `GET /api/config` exposes only a `realtimeEnabled: true` boolean switch and CloudFront's Content Security Policy uses the wildcard in-region host `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` (never exposing AWS AppSync tenant IDs or service email addresses before sign-in); after sign-in, authenticated `POST /api/realtime/token` returns the AppSync hostnames alongside a short-lived (15-min), per-account rate-limited subscribe-only token (keeping the `__Host-mailbox` cookie out of WebSocket headers), `RealtimeAuthorizer` verifies active account + matching `epoch` (60s cache TTL, read-only on `RT#*` and `ACCOUNT#*`), the `inbox` namespace `onSubscribe` handler locks every browser strictly to `/inbox/<accountId>` (blocking cross-student and wildcard subscriptions), and `MailProcessor` alone holds IAM `appsync:EventPublish` to send a payload-free `{"type":"new-mail"}` signal (zero PII or OTPs over WebSocket).
 
 Set `"webPush": true` in your private config and redeploy to enable opt-in Web Push. In a supported browser, sign in, select **Manage** next to **Notifications**, and choose **Enable notifications on this device**. On iPhone and iPad, add the inbox to the Home Screen first and open it from there. Use notifications only on personal devices: signing out does not stop them. To turn them off, use the same section on that device or block notifications in browser settings.
 

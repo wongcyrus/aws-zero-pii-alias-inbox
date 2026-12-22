@@ -2,7 +2,7 @@
 
 In [Part 1](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless), we built **AWS Zero-PII Alias Inbox** ([github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)) to shield real email addresses behind admin-managed, per-system random aliases with a 15-minute retrieval window and two-phase rotation.
 
-Students don't need an AI assistant just to get a code. When `emailPull` and `emailConcierge` are enabled together, they send a blank message to the deployment's configured non-guessable pull address (`<pullLocalPart>@<mailDomain>`) to retrieve their aliases and recent codes or approved links, and email a separate configured non-guessable concierge address (`<conciergeLocalPart>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Neither requires `webPortal: true`, neither accepts a predictable default local-part (zero fallbacks in config or Lambda runtime), and verification mail is never automatically forwarded.
+Students don't need an AI assistant just to get a code. When `emailPull` and `emailConcierge` are enabled together, they send a blank message to the deployment's configured non-guessable pull address (`pull-<12hex>@<mailDomain>`) to retrieve their aliases and recent codes or approved links, and email a separate configured non-guessable concierge address (`ask-<12hex>@<mailDomain>`) to ask supported questions, such as *"Which address should I use while my alias is rotating?"* Quick setup auto-generates 48-bit cryptographic random local parts whenever custom values aren't specified, neither requires `webPortal: true`, neither accepts a predictable default local-part (zero constant defaults in config or Lambda runtime), and verification mail is never automatically forwarded.
 
 The addresses share the same roster and alias data, not the same handler. The pull route reads SES metadata only, requires a DMARC `PASS`, enforces a pre-KMS 60/min fleet circuit breaker, and never stages the request body or calls Bedrock. The concierge has its own SES admission and Lambda processor; it briefly stages raw mail so it can read the question. The concierge can also answer verification questions through account-scoped tools, but routine retrieval need not take that path.
 
@@ -71,7 +71,7 @@ Our dedicated, stateless **18 KB `ConciergeAdmission` Lambda** (with **zero IAM 
 Once admitted and briefly staged in private S3 (`RawStaging`), `ConciergeProcessor` runs asynchronously:
 
 - **Pre-KMS flood circuit breaker:** An atomic per-minute fleet cap (`RATE#CONCIERGE#MIN#<minute>`, max `60/min`) stops sudden flood waves before KMS or S3 reads run.
-- **RAM-only HMAC lookup:** Computes `WL#v1#HMAC_KMS(fromEmail)` in memory via **AWS KMS `GenerateMac`** → opaque `account.id`. Unknown or revoked senders are silently dropped (preventing allowlist enumeration).
+- **RAM-only HMAC lookup before S3 read:** Computes `WL#v1#HMAC_KMS(fromEmail)` in memory via **AWS KMS `GenerateMac`** and verifies `WL#` and `ACCOUNT#` *before* calling `s3:GetObject` on the staged MIME object. Unknown, disabled, or revoked senders are silently dropped without reading S3 or invoking Bedrock (preventing allowlist enumeration and S3/LLM amplification).
 - **First-email auto-activation:** If an admin-imported account is still `pending`, its first authenticated school email atomically activates it (`pending → active`, setting `otpOnly: true` so the user can still add a passkey later if the web portal is enabled).
 - **Email scrubbing and cleanup:** `sanitizeUserQuestion()` strips quoted reply chains, truncates input (`maxInputChars: 1200`), and scrubs the sender's email from subject and body before Bedrock sees it. Strands runs with `printer: false`. The processor attempts to delete staged MIME in `finally`; scheduled and lifecycle cleanup cover leftover objects.
 
@@ -143,7 +143,11 @@ Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every r
 
 `webPortal`, `emailPull`, and `emailConcierge` are **three independent boolean flags** in `mailbox.config.json`—enable any single interface, any pair (including `webPortal + emailPull` without Bedrock), or all three together on the same shared accounts and aliases. When `webPortal: false`, CDK omits CloudFront, AWS WAF, ACM, `WebAssets` S3, `StudentApi`, and Secrets Manager completely (`webDomain` isn't even required).
 
-To prevent predictable-address spam and eliminate insecure default fallbacks, CDK **requires** explicit non-guessable 6–32 character `pullLocalPart` and `conciergeLocalPart` values whenever those flags are `true` (rejecting common or reserved names like `helper`, `myinbox`, `inbox`, `admin`, `support`, or `verify`), and you can rotate either address anytime by updating `mailbox.config.json` and running `cdk deploy`.
+### Cryptographic endpoint randomization (zero constant defaults)
+
+Quick setup (`--web`, `--pull`, `--concierge` in any combination) automatically generates fresh **48-bit cryptographic random endpoints** (`web-<12hex>.<zoneName>`, `pull-<12hex>`, `ask-<12hex>`) for every enabled interface unless you explicitly pass `--web-subdomain`, `--pull-local-part`, or `--concierge-local-part`. CDK enforces non-guessable 6–32 character values with **zero constant defaults** (rejecting predictable names like `helper`, `myinbox`, `inbox`, `mailbox`, `portal`, `admin`, `support`, or `verify`), and Lambda handlers fail closed if their configured address env vars are missing.
+
+**Why randomizing `conciergeLocalPart`—and never exposing it on the web portal or `GET /api/config`—is safer:** Amazon SES receipt rules stay private inside AWS and never appear in public DNS or Certificate Transparency (CT) logs. Using a 48-bit random `ask-<12hex>@<mailDomain>` blocks opportunistic spam and scanner probing against your Bedrock/S3/KMS pipeline before `ConciergeAdmission` even runs, while `ConciergeProcessor` also verifies `WL#` and `ACCOUNT#` before reading staged S3 MIME. Neither email address is ever rendered in `web/` or returned by unauthenticated `GET /api/config` (which returns booleans only). If an address is ever posted publicly, one command rotates it in `≈1 minute` with zero impact on student accounts, aliases, or passkeys: `npm run randomize-endpoints -- mailbox.config.json --concierge` followed by `npx cdk deploy StudentMailbox -c config=mailbox.config.json`. (When `webPortal: true` is also enabled, `web-<12hex>.<zoneName>` provides defense-in-depth against DNS guessing because Route 53 disables `AXFR`, though public ACM certificates still appear in CT logs and rotating `webDomain` resets WebAuthn passkeys via `rpID`—so web protection still relies on AWS WAF, Origin Proof, passkey/OTP auth, and boolean-only `/api/config`.)
 
 For a new installation, the examples below use quick setup (`--web`, `--pull`, `--concierge` in any combination). For an existing stack, keep its private config and review `npx cdk diff -c config=mailbox.config.json -c webPortal=false -c emailPull=true -c emailConcierge=true` before deploying. Verify both SES routes with an approved school mailbox: `emailPull` requires stricter sender checks than `emailConcierge`, so a working concierge reply does not prove the retrieval address will work. See the [setup and migration instructions](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/README.md#deterministic-email-pull-emailpull-true).
 
@@ -154,12 +158,13 @@ Choose a concierge model via `conciergeModelMode` in `mailbox.config.json` (or `
 <SimpleTab name="Amazon Ergo 1.0 (Default)">
 
 ```bash
-# Quick setup with independent --pull and --concierge flags (zero default addresses)
+# Quick setup auto-generates 48-bit cryptographic random pull-<12hex> and ask-<12hex> (zero constant defaults)
+# Pass --pull-local-part <custom> or --concierge-local-part <custom> only to override
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
-  --pull --concierge --model-mode ergo \
-  --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+  --pull --concierge --model-mode ergo
 
-# Or deploy an existing config with CDK boolean overrides
+# Rotate a leaked concierge address in ≈1 minute (accounts, aliases, and passkeys unchanged)
+npm run randomize-endpoints -- mailbox.config.json --concierge
 npx cdk deploy StudentMailbox -c config=mailbox.config.json \
   -c webPortal=false -c emailPull=true -c emailConcierge=true -c modelMode=ergo
 ```
@@ -171,12 +176,13 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json \
 <SimpleTab name="Nova 2 Lite (Budget)">
 
 ```bash
-# Lowest input token cost
+# Lowest input token cost; auto-generates 48-bit random pull-<12hex> and ask-<12hex> automatically
+# Optional explicit overrides: --pull-local-part <custom> --concierge-local-part <custom>
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
-  --pull --concierge --model-mode nova2 \
-  --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+  --pull --concierge --model-mode nova2
 
-# Or with CDK
+# Or rotate / deploy an existing config with CDK
+npm run randomize-endpoints -- mailbox.config.json --concierge
 npx cdk deploy StudentMailbox -c config=mailbox.config.json \
   -c webPortal=false -c emailPull=true -c emailConcierge=true -c modelMode=nova2
 ```
@@ -189,11 +195,12 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json \
 
 ```bash
 # Try Nova 2 Lite first; escalate to Amazon Ergo 1.0 when Nova 2 cannot answer or errors
+# Auto-generates 48-bit random pull-<12hex> and ask-<12hex> unless --pull-local-part / --concierge-local-part is set
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu \
-  --pull --concierge --model-mode nova2-ergo-fallback \
-  --pull-local-part pull-7k4m2p --concierge-local-part ask-9q3w8n
+  --pull --concierge --model-mode nova2-ergo-fallback
 
-# Or with CDK
+# Or rotate / deploy an existing config with CDK
+npm run randomize-endpoints -- mailbox.config.json --concierge
 npx cdk deploy StudentMailbox -c config=mailbox.config.json \
   -c webPortal=false -c emailPull=true -c emailConcierge=true -c modelMode=nova2-ergo-fallback
 ```

@@ -1,6 +1,7 @@
 # AWS Zero-PII Alias Inbox architecture and flows
 
 - [AWS architecture](#aws-architecture)
+- [Cryptographic endpoint randomization & threat model](#cryptographic-endpoint-randomization--threat-model)
 - [Alias provisioning and account states](#alias-provisioning-and-account-states)
 - [Passkey and email code sign-in](#passkey-and-email-code-sign-in)
 - [Admin-only roster export](#admin-only-roster-export)
@@ -15,7 +16,7 @@
 
 The site, staff API, inbound verification email, deterministic email pull (`emailPull`), and opt-in AI Email Concierge (`emailConcierge`) have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
 
-Enable any combination of the three independent student interfaces (`webPortal`, `emailPull`, `emailConcierge`) in `mailbox.config.json` or with `-c webPortal=... -c emailPull=... -c emailConcierge=...` (at least one must be `true`; see [independent student interfaces](../README.md#independent-student-interfaces--required-settings)). When `webPortal` is `false`, CloudFront, WAF, the student HTTP API, AppSync Events, and Web Push are omitted completely. Both `pullLocalPart` and `conciergeLocalPart` must be explicitly configured as non-guessable 6–32 character names with zero defaults or fallbacks. The staff API and per-system alias pipeline remain in every deployment.
+Enable any combination of the three independent student interfaces (`webPortal`, `emailPull`, `emailConcierge`) in `mailbox.config.json` or with `-c webPortal=... -c emailPull=... -c emailConcierge=...` (at least one must be `true`; see [independent student interfaces](../README.md#independent-student-interfaces--required-settings)). When `webPortal` is `false`, CloudFront, WAF, the student HTTP API, AppSync Events, and Web Push are omitted completely. `webDomain`, `pullLocalPart`, and `conciergeLocalPart` have zero constant defaults—quick setup (`scripts/deploy-mailbox.ts`) automatically generates fresh 48-bit random identifiers (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`) unless explicit non-guessable overrides are supplied, and Lambda handlers fail closed if their environment variables are missing. The staff API and per-system alias pipeline remain in every deployment.
 
 ```mermaid
 flowchart LR
@@ -65,7 +66,19 @@ flowchart LR
     Concierge -->|"Threaded reply to verified From"| Sending
 ```
 
-In the WAF-enabled configuration, CloudFront adds the shared origin proof on requests to API Gateway. The student Lambda requires it, so callers cannot bypass WAF by using the direct student API. The staff routes instead use IAM and grant separate permissions for import and export.
+In the WAF-enabled configuration, CloudFront adds the shared origin proof on requests to API Gateway. The student Lambda requires it, so callers cannot bypass WAF by using the direct student API. Public `GET /api/config` returns only boolean UI switches, and CloudFront's CSP uses the wildcard in-region AppSync Events host `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` so zero service email addresses or AWS tenant IDs leak before sign-in. The staff routes instead use IAM and grant separate permissions for import and export.
+
+## Cryptographic endpoint randomization & threat model
+
+The deployment model enforces **"unless specified, auto-random — never a default constant"** across all three student-facing endpoints:
+
+- **Automatic 48-bit cryptographic generation:** In `scripts/deploy-mailbox.ts`, any enabled interface (`--web`, `--pull`, `--concierge`) without an explicit custom flag (`--web-subdomain`, `--pull-local-part`, `--concierge-local-part`) automatically generates a 48-bit random identifier (`web-<12hex>`, `pull-<12hex>`, `ask-<12hex>`). Common or guessable names (`mailbox`, `myinbox`, `helper`, `portal`, `login`, `admin`, `support`, `verify`, etc.) are rejected, and Lambda handlers fail closed if required environment variables are absent.
+- **One-command rotation:** Run `npm run randomize-endpoints -- mailbox.config.json [--web] [--pull] [--concierge] [--all] [--dry-run]` followed by `npx cdk deploy StudentMailbox -c config=mailbox.config.json` to rotate any subset atomically while keeping SES receipt rules, IAM `ses:FromAddress` locks, ACM/CloudFront/Route 53 records, and Lambda environment variables in sync.
+
+| Endpoint | Public visibility & enumeration posture | Rotation impact | Primary defense boundary |
+| :--- | :--- | :--- | :--- |
+| **Email (`pull-<12hex>@`, `ask-<12hex>@`)** | **Private inside AWS:** SES receipt rules never appear in DNS or Certificate Transparency (CT) logs, and neither address is ever exposed in `web/` or unauthenticated `GET /api/config`. Eliminates opportunistic `myinbox@`/`helper@` probing and trims Lambda, KMS, S3, and Bedrock flood surface. | **Instant cutover, zero user impact:** Accounts, aliases, passkeys, DynamoDB tables, and KMS keys are untouched. | Non-guessable SES receipt rule + SPF/DKIM/DMARC/envelope alignment + pre-KMS 60/min breaker + allowlist HMAC + rate/token budgets. |
+| **Web (`web-<12hex>.<zoneName>`)** | Eliminates predictable `mailbox.` / `portal.` targets, resists Route 53 DNS enumeration (Route 53 disables `AXFR`; 48-bit random labels cannot be DNS brute-forced), and makes retiring a spammed URL easy. **Boundary:** Public ACM TLS certificates are logged in global CT logs (`crt.sh`). | **Passkey re-enrollment required:** Changing `webDomain` changes WebAuthn `rpID` (accounts, aliases, and school email-code sign-in remain intact). | **AWS WAF**, **Secrets Manager origin proof**, **WebAuthn passkey / allowlisted OTP auth**, and **boolean-only `GET /api/config`** (plus wildcard `wss://*.appsync-realtime-api.us-east-1.amazonaws.com` CSP). |
 
 ## Alias provisioning and account states
 
@@ -161,7 +174,7 @@ When `emailPull: true` is enabled, students email the deployment's configured no
 
 Before calling KMS, an atomic fleet-wide per-minute circuit breaker (`RATE#PULL#MIN#<minute>`, max 60/min) stops flood waves from amplifying KMS calls. The Lambda then hashes the sender with KMS and checks the enabled roster entry and account. The first valid request activates a pending account. A DynamoDB transaction reserves one reply attempt per account per minute and deduplicates repeat processing of the same SES delivery. The reply goes only to the matched school address, never to `Reply-To`, with `Auto-Submitted`, `Precedence: auto_reply`, and `X-Auto-Response-Suppress` loop-prevention headers. It lists active aliases and up to ten unexpired codes or approved links for them. Mail arriving at an alias never triggers this reply.
 
-When `emailPull: true` runs without `webPortal` or `emailConcierge`, `MailProcessor` stores only extracted verification fields and routing metadata for new service messages after temporary MIME staging. When `webPortal` or `emailConcierge` is also enabled, bounded service-message text is kept for those interfaces, while the `EmailPull` query still reads only the extracted verification fields. The app does not store the pull request or the raw school address in its database; the delivered reply remains in the school mailbox and SES may maintain suppression records. To rotate `pullLocalPart` (or `conciergeLocalPart`), update `mailbox.config.json` and run `cdk deploy`—CloudFormation updates SES receipt rules, IAM `ses:FromAddress` locks, and Lambda env vars together with zero impact on DynamoDB state or KMS keys.
+When `emailPull: true` runs without `webPortal` or `emailConcierge`, `MailProcessor` stores only extracted verification fields and routing metadata for new service messages after temporary MIME staging. When `webPortal` or `emailConcierge` is also enabled, bounded service-message text is kept for those interfaces, while the `EmailPull` query still reads only the extracted verification fields. The app does not store the pull request or the raw school address in its database; the delivered reply remains in the school mailbox and SES may maintain suppression records. To rotate `pullLocalPart` (or `conciergeLocalPart`), run `npm run randomize-endpoints -- mailbox.config.json --pull --concierge` and `npx cdk deploy StudentMailbox -c config=mailbox.config.json`—CloudFormation updates SES receipt rules, IAM `ses:FromAddress` locks, and Lambda env vars together with zero impact on student accounts, aliases, passkeys, DynamoDB state, or KMS keys.
 
 ## Zero-PII AI Email Concierge (opt-in)
 
