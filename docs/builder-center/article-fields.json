@@ -1,0 +1,78 @@
+[
+  {
+    "title": "Part 1: Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless",
+    "body": "part-1.body.md",
+    "cover": "assets/blog-cover-part1-1200x630.jpg",
+    "suggested_tags": [
+      "amazon-ses",
+      "serverless",
+      "security",
+      "aws-cdk"
+    ],
+    "inline_images": [
+      {
+        "file": "assets/blog-v2-alias-rotation.png",
+        "alt": "A keyed roster lookup connects to one account with separate random aliases, and rotation keeps the old and new alias active during the grace window"
+      },
+      {
+        "file": "assets/blog-v2-shared-architecture.png",
+        "alt": "Shared staff and alias pipelines with three student interface options: deterministic email, passkey web, and AI helper"
+      },
+      {
+        "file": "assets/ui-sign-in.png",
+        "alt": "Sign-in screen with Passkey, Email Code, and dynamic Email Assistant option"
+      }
+    ]
+  },
+  {
+    "title": "Part 2: Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents",
+    "body": "part-2.body.md",
+    "cover": "assets/blog-cover-part2-1200x630.jpg",
+    "suggested_tags": [
+      "amazon-bedrock",
+      "amazon-ses",
+      "strands-agents",
+      "amazon-ergo",
+      "security"
+    ],
+    "inline_images": [
+      {
+        "file": "assets/ui-email-concierge-reply.png",
+        "alt": "Live threaded reply from the Zero-PII AI Email Concierge in Outlook"
+      },
+      {
+        "file": "assets/blog-v2-helper-pipeline.png",
+        "alt": "The metadata-only myinbox route bypasses the helper's temporary staging, model, and tools"
+      },
+      {
+        "file": "assets/blog-v2-agent-routing.png",
+        "alt": "The helper sanitizes inputs and outputs, never escalates a safety refusal, and falls back to a deterministic summary when model calls are unavailable"
+      }
+    ]
+  },
+  {
+    "title": "Part 3: An Email Inbox You Only Use When You Need It",
+    "body": "part-3.body.md",
+    "cover": "assets/blog-cover-part3-1200x630.jpg",
+    "suggested_tags": [
+      "amazon-ses",
+      "serverless",
+      "security",
+      "aws-cdk"
+    ],
+    "inline_images": [
+      {
+        "file": "assets/blog-v2-ses-routing.png",
+        "alt": "SES evaluates the alias rule, then the exact myinbox and helper rules. Only the helper can invoke Bedrock."
+      },
+      {
+        "file": "assets/blog-v2-first-sign-in.png",
+        "alt": "First request activates the account and returns aliases; a later request pulls the code after the classroom service sends it to the alias."
+      },
+      {
+        "file": "assets/blog-v2-code-lifetime.png",
+        "alt": "Three independent controls: the outside service determines credential validity, the app enforces a 15-minute retrieval window, and the school controls retention of delivered replies."
+      }
+    ]
+  }
+]
