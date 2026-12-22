@@ -13,7 +13,7 @@
 
 The site, staff API, inbound verification email, and opt-in AI Email Concierge have separate entry paths. WAF covers requests to CloudFront, not inbound SMTP or the direct IAM-authenticated staff routes.
 
-Choose a [deployment mode](../README.md#deployment-modes--required-settings) in the config or with `-c mode=...`. `pull-only`, `email-only`, and `concierge-only` omit the browser path, including CloudFront, WAF, the student HTTP API, and Web Push. Only `email-only` exposes both `myinbox` and the AI helper without the web app. The staff API and per-system alias pipeline remain in every mode.
+Choose a [deployment mode](../README.md#deployment-modes--required-settings) in the config or with `-c mode=...`. `pull-only`, `email-only`, and `concierge-only` omit the browser path, including CloudFront, WAF, the student HTTP API, and Web Push. `email-only` exposes both `myinbox` and the AI helper without the web app. `all` enables both email addresses and the web portal on the same accounts and aliases. The staff API and per-system alias pipeline remain in every mode.
 
 ```mermaid
 flowchart LR
@@ -149,7 +149,7 @@ For **outbound SES bounce and complaint handling**, every outbound send uses a d
 
 ## Deterministic email retrieval
 
-In `pull-only` and `email-only`, students email `myinbox@<mailDomain>` from their approved school inbox. A dedicated SES receipt rule invokes `EmailPull` synchronously with metadata only: no S3 action, body parsing, or Bedrock invocation on this request path. SES must report DMARC, SPF, spam, and virus `PASS`, with no DKIM `FAIL`; the envelope sender must match the normalized `From`. Automated and bulk requests are ignored.
+In `pull-only`, `email-only`, and `all`, students email `myinbox@<mailDomain>` from their approved school inbox. A dedicated SES receipt rule invokes `EmailPull` synchronously with metadata only: no S3 action, body parsing, or Bedrock invocation on this request path. SES must report DMARC, SPF, spam, and virus `PASS`, with no DKIM `FAIL`; the envelope sender must match the normalized `From`. Automated and bulk requests are ignored.
 
 The Lambda hashes the sender with KMS and checks the enabled roster entry and account. The first valid request activates a pending account. A DynamoDB transaction reserves one reply attempt per account per minute and deduplicates repeat processing of the same SES delivery. The reply goes only to the matched school address, never to `Reply-To`. It lists active aliases and up to ten unexpired codes or approved links for them. Mail arriving at an alias never triggers this reply.
 

@@ -78,7 +78,7 @@ export async function sendTeacherInvitation(email: string, pk: string, resend = 
         ConditionExpression: "attribute_not_exists(pk) OR nextInviteAt <= :now",
         ExpressionAttributeValues: { ":now": timeMs },
       } },
-      ...(!pullAddress ? [{ Put: {
+      ...(origin ? [{ Put: {
         TableName: ephemeral,
         Item: { pk: `VERIFY#${digest(token)}`, id: account.id, epoch: account.epoch, purpose: "enroll", expiresAt, teacherInvitation: true },
         ConditionExpression: "attribute_not_exists(pk)",

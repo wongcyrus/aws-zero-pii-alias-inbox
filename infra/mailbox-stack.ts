@@ -33,13 +33,24 @@ import {
 import { edgeOriginHeader } from "../src/edge-origin.js";
 import { captchaPagePath, mailboxWebAcl } from "./web-protection.js";
 
-export type DeploymentMode = "both" | "web-only" | "concierge-only" | "pull-only" | "email-only";
-
-const validDeploymentModes = new Set<DeploymentMode>(["both", "web-only", "concierge-only", "pull-only", "email-only"]);
+const deploymentFeatures = {
+  both: { webPortal: true, emailConcierge: true, emailPull: false },
+  "web-only": { webPortal: true, emailConcierge: false, emailPull: false },
+  "concierge-only": { webPortal: false, emailConcierge: true, emailPull: false },
+  "pull-only": { webPortal: false, emailConcierge: false, emailPull: true },
+  "email-only": { webPortal: false, emailConcierge: true, emailPull: true },
+  all: { webPortal: true, emailConcierge: true, emailPull: true },
+};
+export type DeploymentMode = keyof typeof deploymentFeatures;
+export const deploymentModes = Object.keys(deploymentFeatures).join(" | ");
 export const pullLocalPart = "myinbox";
 
 export function isDeploymentMode(value: unknown): value is DeploymentMode {
-  return typeof value === "string" && validDeploymentModes.has(value as DeploymentMode);
+  return typeof value === "string" && Object.hasOwn(deploymentFeatures, value);
+}
+
+export function featuresForMode(mode: DeploymentMode) {
+  return deploymentFeatures[mode];
 }
 
 export type MailboxConfig = {
@@ -75,13 +86,13 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
   if (!value || typeof value !== "object") throw new Error("Expected mailbox configuration object");
   const c = value as Partial<MailboxConfig>;
   if (modeOverride !== undefined && !isDeploymentMode(modeOverride)) {
-    throw new Error("Invalid deployment mode; expected 'both', 'web-only', 'concierge-only', 'pull-only', or 'email-only'");
+    throw new Error(`Invalid deployment mode; expected ${deploymentModes}`);
   }
   if (modelModeOverride !== undefined && !isConciergeModelMode(modelModeOverride)) {
     throw new Error("Invalid concierge model mode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
   }
   if (c.deploymentMode !== undefined && !isDeploymentMode(c.deploymentMode)) {
-    throw new Error("Invalid deploymentMode; expected 'both', 'web-only', 'concierge-only', 'pull-only', or 'email-only'");
+    throw new Error(`Invalid deploymentMode; expected ${deploymentModes}`);
   }
   if (c.conciergeModelMode !== undefined && !isConciergeModelMode(c.conciergeModelMode)) {
     throw new Error("Invalid conciergeModelMode; expected 'nova2', 'ergo', or 'nova2-ergo-fallback'");
@@ -90,19 +101,19 @@ export function parseConfig(value: unknown, modeOverride?: unknown, modelModeOve
     throw new Error("Invalid emailConcierge setting");
   }
   if (modeOverride === undefined && c.deploymentMode !== undefined && c.emailConcierge !== undefined) {
-    if ((c.deploymentMode === "web-only" || c.deploymentMode === "pull-only") && c.emailConcierge) {
+    const expectsConcierge = featuresForMode(c.deploymentMode).emailConcierge;
+    if (!expectsConcierge && c.emailConcierge) {
       throw new Error(`deploymentMode '${c.deploymentMode}' cannot be combined with emailConcierge: true`);
     }
-    if ((c.deploymentMode === "concierge-only" || c.deploymentMode === "both" || c.deploymentMode === "email-only") && !c.emailConcierge) {
+    if (expectsConcierge && !c.emailConcierge) {
       throw new Error(`deploymentMode '${c.deploymentMode}' requires emailConcierge to be enabled`);
     }
   }
   const deploymentMode: DeploymentMode = modeOverride
     ?? c.deploymentMode
     ?? ((c.emailConcierge ?? false) ? "both" : "web-only");
-  const webPortal = deploymentMode === "web-only" || deploymentMode === "both";
-  const emailConcierge = deploymentMode === "concierge-only" || deploymentMode === "both" || deploymentMode === "email-only";
-  if (deploymentMode === "email-only" && c.conciergeLocalPart === pullLocalPart) {
+  const { webPortal, emailConcierge, emailPull } = featuresForMode(deploymentMode);
+  if (emailPull && emailConcierge && c.conciergeLocalPart === pullLocalPart) {
     throw new Error("The AI concierge address must differ from the myinbox address");
   }
 
@@ -290,7 +301,7 @@ export class MailboxStack extends Stack {
       SYSTEMS: JSON.stringify(c.systems),
     };
     const conciergeAddress = c.emailConcierge ? `${c.conciergeLocalPart}@${c.mailDomain}` : undefined;
-    const pullAddress = c.deploymentMode === "pull-only" || c.deploymentMode === "email-only"
+    const pullAddress = featuresForMode(c.deploymentMode).emailPull
       ? `${pullLocalPart}@${c.mailDomain}` : undefined;
     const verificationEnv = {
       EPHEMERAL_TABLE: ephemeral.tableName,
@@ -396,6 +407,10 @@ export class MailboxStack extends Stack {
     }
     grantKeys(admin, ephemeral, ["PutItem"], ["RATE#*", "VERIFY#*"]);
     grantKeys(admin, ephemeral, ["GetItem"], ["RATE#INVITED#*"]);
+    const schoolRecipientConditions = {
+      "ForAllValues:StringLike": { "ses:Recipients": c.schoolDomains.map((domain) => `*@${domain}`) },
+      Null: { "ses:Recipients": "false" },
+    };
     for (const fn of student ? [admin, student] : [admin]) {
       fn.addToRolePolicy(new iam.PolicyStatement({
         actions: ["ses:SendEmail"],
@@ -403,7 +418,10 @@ export class MailboxStack extends Stack {
           this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain }),
           sendingConfigSetArn,
         ],
-        conditions: { StringEquals: { "ses:FromAddress": verificationSender } },
+        conditions: {
+          StringEquals: { "ses:FromAddress": verificationSender },
+          ...schoolRecipientConditions,
+        },
       }));
     }
 
@@ -504,8 +522,7 @@ export class MailboxStack extends Stack {
         ],
         conditions: {
           StringEquals: { "ses:FromAddress": pullAddress },
-          "ForAllValues:StringLike": { "ses:Recipients": c.schoolDomains.map(domain => `*@${domain}`) },
-          Null: { "ses:Recipients": "false" },
+          ...schoolRecipientConditions,
         },
       }));
       const permission = new lambda.CfnPermission(this, "EmailPullSesInvoke", {
@@ -620,7 +637,10 @@ export class MailboxStack extends Stack {
           this.formatArn({ service: "ses", resource: "identity", resourceName: c.mailDomain }),
           sendingConfigSetArn,
         ],
-        conditions: { StringEquals: { "ses:FromAddress": conciergeAddress } },
+        conditions: {
+          StringEquals: { "ses:FromAddress": conciergeAddress },
+          ...schoolRecipientConditions,
+        },
       }));
       const activeConciergeModels = [
         c.conciergeModelId,

@@ -129,7 +129,7 @@ Using `@strands-agents/sdk` (`Agent`, `BedrockModel`, `tool`) and `zod`, every r
 
 ## Deploying the helper alongside `myinbox`
 
-Set `deploymentMode` to `email-only` for both email addresses without the student web stack or WAF. Use `concierge-only` for just `helper`, or `both` for the web portal plus `helper` (no `myinbox`). If students don't need the assistant, choose `pull-only` for `myinbox` without Bedrock or `web-only` for passkey-based viewing.
+Set `deploymentMode` to `email-only` for both email addresses without the student web stack or WAF. Use `concierge-only` for just `helper`, `both` for the web portal plus `helper` (no `myinbox`), or `all` to enable the web portal, `myinbox`, and `helper` together. If students don't need the assistant, choose `pull-only` for `myinbox` without Bedrock or `web-only` for passkey-based viewing.
 
 For a new installation, the examples below use quick setup. For an existing stack, keep its private config and review `npx cdk diff -c config=mailbox.config.json -c mode=email-only` before deploying. Verify both SES routes with an approved school mailbox: `myinbox` requires stricter sender checks than `helper`, so a working helper reply does not prove the retrieval address will work. See the [setup and migration instructions](../README.md#email-only-pull).
 
@@ -187,7 +187,7 @@ npx cdk deploy StudentMailbox -c config=mailbox.config.json -c mode=email-only -
 | `email-only` | `myinbox` + `helper` | **$1.90** |
 | `web-only` | Portal | **$11.20 through January 2027; ~$9.50 from February 2027** |
 
-These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. SES, compute, storage, and helper model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all helper turns and fallbacks; `myinbox` uses none. See the [cost and security guide](costs.md) for rate assumptions and the `concierge-only` and `both` variants.
+These `us-east-1` estimates assume one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. SES, compute, storage, and helper model and guardrail usage are extra. Estimate model costs using observed input and output tokens across all helper turns and fallbacks; `myinbox` uses none. See the [cost and security guide](costs.md) for rate assumptions and the `concierge-only`, `both`, and `all` variants.
 
 The two email paths share a residual risk: anyone with access to the student's school inbox may see delivered replies, even after the app stops serving the original message. For a deployment that must avoid creating mail copies of retrieved codes, consider `web-only` with passkeys. [Part 3](blog-part3-email-only-inbox.md) walks through that choice.
 
@@ -197,6 +197,7 @@ The two email paths share a residual risk: anyone with access to the student's s
 
 - **Source Code (Open Source):** [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
 - **Part 1 of this series:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](blog-part1-zero-pii-alias-inbox.md)
+- **Part 3 of this series:** [An Email Inbox You Only Use When You Need It](blog-part3-email-only-inbox.md)
 - **Agent Design & Threat Matrix:** [docs/architecture.md on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/architecture.md#ai-email-concierge-agent-design--defense-in-depth-protection)
 - **Amazon Ergo 1.0 on AWS:** [aws.amazon.com/products/ergo](https://aws.amazon.com/products/ergo/) · [Open Weights on Hugging Face](https://huggingface.co/amazon-fmr/ergo)
 - **Inspiration (AWS Messaging & Targeting Blog):** [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/)

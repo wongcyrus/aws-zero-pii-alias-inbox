@@ -119,6 +119,7 @@ async function processRequest(event: SESEvent) {
       Body: { Text: { Data: reply(latest, (Items ?? []) as PullMessage[], now()), Charset: "UTF-8" } },
       Headers: [
         { Name: "Auto-Submitted", Value: "auto-replied" },
+        { Name: "Precedence", Value: "auto_reply" },
         { Name: "X-Auto-Response-Suppress", Value: "All" },
       ],
     } },

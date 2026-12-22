@@ -3,7 +3,7 @@ import { resolveNs } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { isDeploymentMode, parseConfig, pullLocalPart, type DeploymentMode } from "../infra/mailbox-stack.js";
+import { deploymentModes, featuresForMode, isDeploymentMode, parseConfig, pullLocalPart, type DeploymentMode } from "../infra/mailbox-stack.js";
 import { isConciergeModelMode, type ConciergeModelMode } from "../src/concierge-policy.js";
 
 const region = "us-east-1";
@@ -33,7 +33,7 @@ export function quickstartConfig(
   modelMode?: ConciergeModelMode,
 ) {
   const mailDomain = `inbox.${domain}`;
-  const webPortal = mode === "web-only" || mode === "both";
+  const { webPortal, emailConcierge } = featuresForMode(mode);
   return parseConfig({
     zoneId,
     zoneName: domain,
@@ -44,7 +44,7 @@ export function quickstartConfig(
     senders: [{ domain: mailDomain, label: "Alias Inbox test", codeLength: 6, linkHosts: [], linkPathPrefixes: [] }],
     captchaProtection: webPortal,
     manageSenderDmarc: true,
-    emailConcierge: mode === "concierge-only" || mode === "both" || mode === "email-only",
+    emailConcierge,
     ...(modelMode ? { conciergeModelMode: modelMode } : {}),
   });
 }
@@ -86,7 +86,7 @@ async function deploy(domain: string, mode: DeploymentMode = "web-only", modelMo
   const { HostedZones } = aws<{ HostedZones: Zone[] }>("route53", "list-hosted-zones");
   const zoneId = selectZone(domain, HostedZones);
   const config = quickstartConfig(domain, zoneId, mode, modelMode);
-  const pullAddress = config.deploymentMode === "pull-only" || config.deploymentMode === "email-only"
+  const pullAddress = featuresForMode(config.deploymentMode).emailPull
     ? `${pullLocalPart}@${config.mailDomain}` : undefined;
   const conciergeAddress = config.emailConcierge ? `${config.conciergeLocalPart}@${config.mailDomain}` : undefined;
   const { DelegationSet } = aws<{ DelegationSet: { NameServers: string[] } }>("route53", "get-hosted-zone", "--id", zoneId);
@@ -166,7 +166,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     if (args[i] === "--mode") {
       const value = args[++i];
       if (!isDeploymentMode(value)) {
-        console.error("Invalid --mode value. Use: web-only | concierge-only | pull-only | email-only | both");
+        console.error(`Invalid --mode value. Use: ${deploymentModes}`);
         process.exitCode = 1;
         process.exit();
       }
@@ -185,7 +185,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   const domain = positional[0]?.toLowerCase().replace(/\.$/, "");
   if (positional.length !== 1 || !domain) {
-    console.error("Usage: npm run deploy:mailbox -- example.edu [--mode web-only|concierge-only|pull-only|email-only|both] [--model-mode nova2|ergo|nova2-ergo-fallback]");
+    console.error(`Usage: npm run deploy:mailbox -- example.edu [--mode ${deploymentModes}] [--model-mode nova2|ergo|nova2-ergo-fallback]`);
     process.exitCode = 1;
   } else {
     try {

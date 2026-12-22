@@ -190,7 +190,7 @@ Returning users sign in directly with a saved passkey or expand **Sign in with a
 
 ### Zero-login AI Email Concierge in action
 
-Students who prefer not to open the web portal at all can simply email the assistant from their school inbox (for example, *"What is my login email?"* in Outlook on mobile or desktop). Within seconds, **Strands Agents** and **Amazon Nova 2 Lite** query the student's server-bound read-only tools and reply directly inside the thread with their per-system aliases—and offer to check recent verification messages—without storing the student's real email address:
+Students who prefer not to open the web portal at all can simply email the assistant from their school inbox (for example, *"What is my login email?"* in Outlook on mobile or desktop). Within seconds, **Strands Agents** and **Amazon Ergo 1.0** (or **Amazon Nova 2 Lite**) query the student's server-bound read-only tools and reply directly inside the thread with their per-system aliases—and offer to check recent verification messages—without storing the student's real email address:
 
 ![Live threaded reply from the Zero-PII AI Email Concierge in Outlook with private aliases and domain redacted](images/ui-email-concierge-reply.png)
 
@@ -202,7 +202,7 @@ When using an email code on the web, visible `type="email"` input validation hel
 
 After signing in once, users see every system assigned to them with one-click **Copy address** buttons—nothing to memorize. When an administrator starts a graceful rotation, that system pins to the top with a clear **Rotation in progress** banner offering both **Copy new** and **Copy old** buttons alongside the cutover date.
 
-Below the aliases, **Verification emails** provides system filter chips (`All`, `GitHub Classroom`, `Cloud Lab Portal`), a manual **Refresh** button alongside 5-second auto-polling, live expiry countdowns, **`Retiring address`** badges for mail arriving on an old alias during rotation, and one-click **Copy code** buttons. **Settings & security** groups Notifications, Passkeys, and Email me my aliases neatly at the bottom.
+Below the aliases, **Verification emails** provides system filter chips (`All`, `GitHub Classroom`, `Cloud Lab Portal`), a manual **Refresh** button alongside real-time **AWS AppSync Events** push updates, live expiry countdowns, **`Retiring address`** badges for mail arriving on an old alias during rotation, and one-click **Copy code** buttons. **Settings & security** groups Notifications, Passkeys, and Email me my aliases neatly at the bottom.
 
 ![Signed-in Alias Inbox in Light Mode showing multi-system aliases, active rotation banner, system filters, and verification codes](images/ui-inbox-light.png)
 

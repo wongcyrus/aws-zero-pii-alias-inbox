@@ -1,4 +1,4 @@
-> **Series:** AWS Zero-PII Alias Inbox — Part 3 of 3 · [Part 1: Alias inbox architecture](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless) · [Part 2: AI email concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)
+> **Series:** AWS Zero-PII Alias Inbox — **Part 3 of 3** (Email-Only Retrieval) · [Part 1: Alias inbox architecture](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless) · [Part 2: AI email concierge](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)
 
 A student opens a cloud lab and enters the alias assigned to that lab. The service sends a sign-in code to the alias, not to the student's school address. Now the student needs that code. A second website can solve this, and so can a chatbot, but neither is necessary: the student already has a school inbox.
 
@@ -38,7 +38,7 @@ There are three separate controls: the outside service decides whether a credent
 | `email-only` | `myinbox` for retrieval; `helper` for questions | **$1.90** | Adds temporary raw-request staging and model/tool risk. Account-scoped tools, rate limits, and the default guardrail reduce risk but don't make model output trustworthy. |
 | `web-only` | A browser inbox with passkey sign-in | **$11.20 through Jan 2027; ≈$9.50 from Feb 2027** | No retrieval reply in school mail. Defend a public student HTTP endpoint, browser sessions, and optional email-code sign-in. |
 
-These are fixed `us-east-1` estimates, not bills: one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. In this configuration, the main fixed cost difference is WAF and the web origin-proof secret. For a sense of scale, 500 successful pulls add about **$0.15 in SES charges alone** at the example à-la-carte rates, assuming one billed inbound chunk and one reply per pull. Service verification mail, backend usage, storage, and optional Bedrock calls are separate. The [cost guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) breaks down the rates and covers `concierge-only` (helper only) and `both` (web plus helper, not `myinbox`).
+These are fixed `us-east-1` estimates, not bills: one billed hosted zone, no Free Tier, and WAF enabled and Web Push off for `web-only`. In this configuration, the main fixed cost difference is WAF and the web origin-proof secret. For a sense of scale, 500 successful pulls add about **$0.15 in SES charges alone** at the example à-la-carte rates, assuming one billed inbound chunk and one reply per pull. Service verification mail, backend usage, storage, and optional Bedrock calls are separate. The [cost guide](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md) breaks down the rates and covers `concierge-only` (helper only), `both` (web plus helper), and `all` (web, `myinbox`, and helper).
 
 Switching to an email mode removes the student web entry point and its WAF. It does not make SMTP private or remove the IAM-protected staff API. If students only need aliases and codes, start with `pull-only`. Add the helper if students need help navigating those aliases, or use `web-only` when passkeys and avoiding extra copies of codes matter more than eliminating the web stack.
 
@@ -49,3 +49,13 @@ Switching to an email mode removes the student web entry point and its WAF. It d
 3. **Prove the boundaries.** Use a fresh message to check that an expired code is no longer returned. Confirm that an unrostered sender gets no reply and that an alternate `Reply-To` can't redirect delivery. In `email-only`, send a separate in-scope question to `helper` and verify that both addresses work independently.
 
 Test from each school's actual mail gateway. Some gateways rewrite the envelope sender or yield a verdict that the stricter `myinbox` route won't accept, even when `helper` works. See the [retrieval architecture](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/architecture.md#deterministic-email-retrieval) for the admission and storage details.
+
+---
+
+## References & Source Code
+
+- **Source Code (Open Source):** [github.com/wongcyrus/aws-zero-pii-alias-inbox](https://github.com/wongcyrus/aws-zero-pii-alias-inbox)
+- **Part 1 of this series:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless)
+- **Part 2 of this series:** [Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents)
+- **Cost & Security Trade-Off Guide:** [docs/costs.md on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/costs.md)
+- **Retrieval Architecture:** [docs/architecture.md on GitHub](https://github.com/wongcyrus/aws-zero-pii-alias-inbox/blob/main/docs/architecture.md#deterministic-email-retrieval)

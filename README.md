@@ -16,7 +16,7 @@ Enrollment is administrator-managed: administrators import approved email addres
 - **Part 1:** [Building a Closed-Loop Zero-PII Alias Inbox on Amazon SES and AWS Serverless](https://builder.aws.com/content/3NbdRyXs427ycP4y83VCy8gIHRn/part-1-building-a-closed-loop-zero-pii-alias-inbox-on-amazon-ses-and-aws-serverless) ([Markdown source](docs/blog-part1-zero-pii-alias-inbox.md))
 - **Part 2:** [Hands-On with Amazon Ergo 1.0 — Building a Zero-PII AI Email Concierge on Amazon SES and Strands Agents](https://builder.aws.com/content/3NbeMiR217mH5T3xqGS5NgfcIDL/part-2-hands-on-with-amazon-ergo-10-building-a-zero-pii-ai-email-concierge-on-amazon-ses-and-strands-agents) ([Markdown source](docs/blog-part2-ai-email-concierge.md), inspired by [Answer customer email with Amazon SES and Amazon Bedrock AgentCore](https://aws.amazon.com/blogs/messaging-and-targeting/answer-customer-email-with-amazon-ses-and-amazon-bedrock-agentcore/))
 - [Full combined single-page article](docs/aws-tech-blog.md)
-- **Part 3:** [Do Students Need a Web App to Retrieve a Sign-In Code?](docs/blog-part3-email-only-inbox.md) — compares `pull-only`, `email-only`, and `web-only`.
+- **Part 3:** [An Email Inbox You Only Use When You Need It](https://builder.aws.com/content/3NoGWMlDF2DSgRaheOJh6k3Wyif/part-3-an-email-inbox-you-only-use-when-you-need-it) ([Markdown source](docs/blog-part3-email-only-inbox.md)) — compares `pull-only`, `email-only`, and `web-only`.
 
 **Planning a budget?** See the [AWS cost estimate](docs/costs.md) for baseline charges, example usage, Bedrock concierge estimates, and the WAF pricing change.
 
@@ -50,12 +50,13 @@ Choose which user interface(s) to deploy using `deploymentMode` in `mailbox.conf
 | `concierge-only` | **AI Email Concierge only** | Same as `pull-only` | See [costs](docs/costs.md) |
 | `web-only` | **Web portal only** (passkeys, optional email OTP, WAF, CloudFront) | All core settings above **+ `webDomain`** | See [costs](docs/costs.md) |
 | `both` | **Web portal + AI Email Concierge** | All core settings above **+ `webDomain`** | See [costs](docs/costs.md) |
+| `all` | **Web portal + `myinbox` + AI Email Concierge**, sharing the same aliases | All core settings above **+ `webDomain`** | See [costs](docs/costs.md) |
 
 **Prerequisites:**
 - Deploy in `us-east-1` with an existing public Route 53 hosted zone delegated for `zoneName`.
 - Amazon SES production sending access in `us-east-1` (sandbox restricts outbound replies/invitations to verified addresses).
-- For `pull-only` or `email-only`: Test from each school's real mail system before rollout. Pull requires SES DMARC, SPF, spam, and virus `PASS`, no DKIM `FAIL`, and a matching envelope sender and From address. Gateways that rewrite the envelope or yield DMARC `GRAY` may not work.
-- For `concierge-only`, `email-only`, or `both`: Amazon Bedrock access to `conciergeModelId` in `us-east-1` and `schoolDomains` with valid SPF records.
+- For `pull-only`, `email-only`, or `all`: Test from each school's real mail system before rollout. Pull requires SES DMARC, SPF, spam, and virus `PASS`, no DKIM `FAIL`, and a matching envelope sender and From address. Gateways that rewrite the envelope or yield DMARC `GRAY` may not work.
+- For `concierge-only`, `email-only`, `both`, or `all`: Amazon Bedrock access to `conciergeModelId` in `us-east-1` and `schoolDomains` with valid SPF records.
 
 ### Quick setup: provide only your domain
 
@@ -68,6 +69,7 @@ AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode pull-only
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode email-only
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode concierge-only --model-mode ergo
 AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode both --model-mode nova2-ergo-fallback
+AWS_PROFILE=your-profile npm run deploy:mailbox -- example.edu --mode all
 ```
 
 In the selected AWS account, the command finds the domain's existing public Route 53 zone and checks delegation, bootstraps CDK if needed, builds and shows the CDK diff, then deploys in `us-east-1`. CDK provisions `https://mailbox.example.edu` with TLS and CAPTCHA protection, and `@inbox.example.edu` with SES, MX, DKIM, and DMARC. The command activates the inbox's dedicated SES receipt rule set and checks that it is active. It leaves the parent domain's web and mail records alone. Generated configs and staff endpoint outputs stay under `cdk.out-private/domain-setup/`.
@@ -87,7 +89,7 @@ npx cdk deploy -c config=mailbox.config.json -c mode=pull-only
 The cutover removes the student website and push registrations, if present. Use `-c mode=email-only` instead to keep the AI concierge at its separate address. Both modes keep the existing accounts, aliases, staff API, and verification message table. Verify the active SES rule set and make sure no earlier shared rule stages or intercepts mail for the inbox domain. Use the `PullAddress` stack output to tell students where to write.
 
 1. Staff imports addresses and reserves aliases using the existing roster CLI. `--invite` is optional; it sends instructions instead of a web enrollment link.
-2. A student sends an email from their approved school inbox to `myinbox@<mailDomain>` (`PullAddress`). No subject or command is needed. The first authenticated request activates their reserved aliases. In `email-only` mode, questions go to the separate `ConciergeAddress`.
+2. A student sends an email from their approved school inbox to `myinbox@<mailDomain>` (`PullAddress`). No subject or command is needed. The first authenticated request activates their reserved aliases. In `email-only` or `all`, questions go to the separate `ConciergeAddress`.
 3. The reply lists active aliases and up to ten recent, unexpired verification codes or approved links. Verification mail expires after 15 minutes. Incoming service mail never triggers a reply to a student; they must send a new pull request to retrieve it.
 
 The pull request body is never staged or read. The address from the authenticated request is used in memory for the keyed roster lookup and sent to SES as the reply recipient; `Reply-To` is ignored. Unknown, revoked, suppressed, automated, and throttled requests receive no reply. Requests are limited to one reply attempt per account per minute. If a reply fails, wait a minute and send a new request. In pull-only mode, new service-message records retain only the extracted verification fields and routing metadata, not the raw subject or body. Existing messages may retain their former fields until expiry. Replies remain in the school's mailbox under its retention policy; SES may also retain bounce or complaint suppression records.
@@ -140,7 +142,7 @@ Set `"emailConcierge": true` in your private `mailbox.config.json` and choose `"
 
 ### Optional browser notifications & real-time inbox push (AWS AppSync Events)
 
-In `web-only` and `both` modes, live inbox updates use **AWS AppSync Events** (`realtimeEvents: true` by default, `$0.00/mo` fixed idle cost, `$0.08 / 1M` connection-minutes) instead of 5-second HTTP polling. `POST /api/realtime/token` mints a short-lived (15-min), per-account rate-limited subscribe-only token (keeping the `__Host-mailbox` cookie out of WebSocket headers), `RealtimeAuthorizer` verifies active account + matching `epoch` (60s cache TTL, read-only on `RT#*` and `ACCOUNT#*`), the `inbox` namespace `onSubscribe` handler locks every browser strictly to `/inbox/<accountId>` (blocking cross-student and wildcard subscriptions), and `MailProcessor` alone holds IAM `appsync:EventPublish` to send a payload-free `{"type":"new-mail"}` signal (zero PII or OTPs over WebSocket).
+In `web-only`, `both`, and `all` modes, live inbox updates use **AWS AppSync Events** (`realtimeEvents: true` by default, `$0.00/mo` fixed idle cost, `$0.08 / 1M` connection-minutes) instead of 5-second HTTP polling. `POST /api/realtime/token` mints a short-lived (15-min), per-account rate-limited subscribe-only token (keeping the `__Host-mailbox` cookie out of WebSocket headers), `RealtimeAuthorizer` verifies active account + matching `epoch` (60s cache TTL, read-only on `RT#*` and `ACCOUNT#*`), the `inbox` namespace `onSubscribe` handler locks every browser strictly to `/inbox/<accountId>` (blocking cross-student and wildcard subscriptions), and `MailProcessor` alone holds IAM `appsync:EventPublish` to send a payload-free `{"type":"new-mail"}` signal (zero PII or OTPs over WebSocket).
 
 Set `"webPush": true` in your private config and redeploy to enable opt-in Web Push. In a supported browser, sign in, select **Manage** next to **Notifications**, and choose **Enable notifications on this device**. On iPhone and iPad, add the inbox to the Home Screen first and open it from there. Use notifications only on personal devices: signing out does not stop them. To turn them off, use the same section on that device or block notifications in browser settings.
 

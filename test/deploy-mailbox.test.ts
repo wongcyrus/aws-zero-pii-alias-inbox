@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { App } from "aws-cdk-lib";
 import { Template } from "aws-cdk-lib/assertions";
-import { MailboxStack } from "../infra/mailbox-stack.js";
+import { MailboxStack, parseConfig } from "../infra/mailbox-stack.js";
 import { assertReceiptSet, quickstartConfig, selectZone } from "../scripts/deploy-mailbox.js";
 
 test("quick setup only selects an unambiguous exact public hosted zone", () => {
@@ -94,4 +94,37 @@ test("email-only routes myinbox before the separate AI helper, without a student
   template.resourceCountIs("AWS::CloudFront::Distribution", 0);
   template.resourceCountIs("AWS::WAFv2::WebACL", 0);
   template.resourceCountIs("AWS::ApiGatewayV2::Api", 1);
+});
+
+test("all enables the web portal and both isolated email routes", () => {
+  const config = quickstartConfig("example.edu", "ZPUBLIC", "all");
+  const template = Template.fromStack(new MailboxStack(new App(), "AllChannels", {
+    env: { account: "111111111111", region: "us-east-1" }, config,
+  }));
+  const pull = `myinbox@${config.mailDomain}`;
+  const helper = `helper@${config.mailDomain}`;
+  template.hasOutput("StudentUrl", { Value: "https://mailbox.example.edu" });
+  template.hasOutput("PullAddress", { Value: pull });
+  template.hasOutput("ConciergeAddress", { Value: helper });
+  template.resourceCountIs("AWS::CloudFront::Distribution", 1);
+  template.hasResourceProperties("AWS::SES::ReceiptRule", {
+    After: "student-mailbox-inbound", Rule: { Name: "student-mailbox-pull", Recipients: [pull] },
+  });
+  template.hasResourceProperties("AWS::SES::ReceiptRule", {
+    After: "student-mailbox-pull", Rule: { Name: "student-mailbox-concierge", Recipients: [helper] },
+  });
+  // Every outbound-sending Lambda must restrict ses:Recipients strictly to schoolDomains in IAM
+  for (const prefix of ["AdminImport", "StudentApi", "EmailPull", "ConciergeProcessor"]) {
+    const policy = Object.entries(template.findResources("AWS::IAM::Policy"))
+      .find(([id]) => id.startsWith(`${prefix}ServiceRoleDefaultPolicy`))?.[1];
+    assert.ok(policy, `Missing IAM policy for ${prefix}`);
+    const sendStmt = (policy.Properties.PolicyDocument.Statement as Array<{
+      Action: string | string[];
+      Condition?: Record<string, Record<string, unknown>>;
+    }>).find((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]).includes("ses:SendEmail"));
+    assert.ok(sendStmt, `Missing ses:SendEmail statement for ${prefix}`);
+    assert.deepEqual(sendStmt.Condition?.["ForAllValues:StringLike"]?.["ses:Recipients"], ["*@example.edu"]);
+    assert.equal(sendStmt.Condition?.Null?.["ses:Recipients"], "false");
+  }
+  assert.throws(() => parseConfig({ ...config, conciergeLocalPart: "myinbox" }), /must differ/);
 });

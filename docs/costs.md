@@ -10,7 +10,7 @@ Illustrative `us-east-1` pay-as-you-go estimates, in USD, without Free Tier or c
 | `email-only` | **$1.90** | The same mail path, plus SES and Bedrock usage when students email the separate AI helper. No student WAF charges. | `myinbox` stays deterministic and bypasses Bedrock. The helper separately stages raw requests briefly and adds model, tool, and prompt-injection risk. |
 | `web-only` | **$11.20 through Jan 2027; ~$9.50 from Feb 2027** | CloudFront, API Gateway, WAF requests, and optional AppSync and Web Push usage. No model charges. | Passkeys and session-gated viewing avoid copying retrieved codes into the school inbox. The public student HTTP surface adds sessions, browser code, and optional email-code abuse to defend. |
 
-The web estimates assume `captchaProtection: true` and Web Push off. Two other modes remain supported: `concierge-only` (helper without `myinbox`, same fixed baseline as `email-only`) and `both` (web plus helper, **$11.30** through Jan 2027 and **~$9.60** from Feb 2027 under the same assumptions).
+The web estimates assume `captchaProtection: true` and Web Push off. `concierge-only` (helper without `myinbox`) has the same fixed baseline as `email-only`. `both` (web plus helper) and `all` (web, `myinbox`, and helper) have the same fixed baseline: **$11.30** through Jan 2027 and **~$9.60** from Feb 2027 under the same assumptions. `myinbox` adds usage charges, not another fixed resource in this estimate.
 
 ## How the fixed baseline is calculated
 

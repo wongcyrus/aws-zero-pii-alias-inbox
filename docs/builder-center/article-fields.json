@@ -7,7 +7,8 @@
       "amazon-ses",
       "serverless",
       "security",
-      "aws-cdk"
+      "aws-cdk",
+      "identity"
     ],
     "inline_images": [
       {
@@ -21,6 +22,14 @@
       {
         "file": "assets/ui-sign-in.png",
         "alt": "Sign-in screen with Passkey, Email Code, and dynamic Email Assistant option"
+      },
+      {
+        "file": "../images/ui-inbox-light.png",
+        "alt": "Signed-in Alias Inbox in Light Mode"
+      },
+      {
+        "file": "../images/ui-inbox-dark.png",
+        "alt": "Signed-in Alias Inbox in Dark Mode with one-time recovery code banner"
       }
     ]
   },
@@ -58,7 +67,8 @@
       "amazon-ses",
       "serverless",
       "security",
-      "aws-cdk"
+      "aws-cdk",
+      "identity"
     ],
     "inline_images": [
       {
